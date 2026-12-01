@@ -691,8 +691,9 @@ body .side-row-wrap[data-landed='true'] .side-row {
    * together, instead of being repeated as pixel guesses in two rules.
    */
   --head-gap: 8px;
-  --rail-toggle-size: 30px;
-  --head-lead: calc(var(--rail-toggle-size) + var(--head-gap));
+  /* One width for both side toggles, so the two ends of the row agree. */
+  --head-button-width: 34px;
+  --head-lead: calc(var(--head-button-width) + var(--head-gap));
   display: flex;
   align-items: center;
   gap: var(--head-gap);
@@ -705,31 +706,49 @@ body .side-row-wrap[data-landed='true'] .side-row {
 }
 
 /*
- * The sidebar toggle opens the row, so it sits at the very left of it: the
- * control is next to the thing it reveals, not at the bottom of the sidebar.
+ * The row's two side toggles - the rail's here on the left, the sheet's at the
+ * far right - are one control mirrored: same box, same states, and the same
+ * accent while the side they open is showing.
  */
-.rail-toggle {
+.rail-toggle,
+.window-button {
   display: grid;
   place-items: center;
   flex: none;
-  width: var(--rail-toggle-size);
+  width: var(--head-button-width);
   height: 30px;
   border-radius: 8px;
   color: var(--text-muted);
-  -webkit-app-region: no-drag;
   transition:
     background-color var(--dur-press) ease-out,
     color var(--dur-press) ease-out,
     transform var(--dur-press) var(--ease-out);
 }
 
-.rail-toggle:hover {
+/*
+ * The sidebar toggle opens the row, so it sits at the very left of it: the
+ * control is next to the thing it reveals, not at the bottom of the sidebar.
+ */
+.rail-toggle {
+  -webkit-app-region: no-drag;
+}
+
+.rail-toggle:hover,
+.window-button:hover {
   background: var(--hover);
   color: var(--text);
 }
 
-.rail-toggle:active {
+.rail-toggle:active,
+.window-button:active {
   transform: scale(0.94);
+}
+
+/* The side is showing: the toggle wears the accent the nav affordances use. */
+.rail-toggle[data-open='true'],
+.window-button[data-open='true'] {
+  background: var(--accent-wash);
+  color: var(--accent);
 }
 
 /*
@@ -758,33 +777,10 @@ body .side-row-wrap[data-landed='true'] .side-row {
   -webkit-app-region: no-drag;
 }
 
-.window-button {
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 30px;
-  border-radius: 8px;
-  color: var(--text-muted);
-  transition:
-    background-color var(--dur-press) ease-out,
-    color var(--dur-press) ease-out,
-    transform var(--dur-press) var(--ease-out);
-}
-
-.window-button:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-
-.window-button:active {
-  transform: scale(0.94);
-}
-
-/* The sheet is open: the toggle wears the same accent as the nav affordances. */
-.window-button[data-open='true'] {
-  background: var(--accent-wash);
-  color: var(--accent);
-}
+/*
+ * The window buttons share the rail toggle's box and states (see the pair above
+ * the drag strip); only the close button keeps a hover of its own.
+ */
 
 .window-button-close:hover {
   background: var(--danger);

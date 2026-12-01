@@ -1127,6 +1127,7 @@ export function App({ fontsReady = true }: { fontsReady?: boolean }) {
               type="button"
               className="rail-toggle"
               aria-expanded={!sidebarCollapsed}
+              data-open={sidebarCollapsed ? undefined : 'true'}
               aria-label={sidebarCollapsed ? t('sidebar.expand') : t('sidebar.collapse')}
               data-tip={sidebarCollapsed ? t('sidebar.expand') : t('sidebar.collapse')}
               onClick={toggleSidebar}
