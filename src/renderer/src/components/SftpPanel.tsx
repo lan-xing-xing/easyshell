@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { LoadingSkeleton, LoadingStatus, Spinner } from './Loading';
 import type { DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react';
 import type {
   SftpEntry,
@@ -126,9 +127,11 @@ function transferLabel(transfer: SftpTransfer, t: TFn): string {
 export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanelProps) {
   const t = useT();
   const sessionId = session?.id ?? null;
+  const sessionStatus = session?.status ?? null;
   const cwd = session?.cwd ?? null;
 
   const [origin, setOrigin] = useState<SftpOrigin | null>(null);
+  const [originAttempt, setOriginAttempt] = useState(0);
   /** `noChannel` is not an error: an SSH tab that is still dialing has none. */
   const [originIssue, setOriginIssue] = useState<'noChannel' | string | null>(null);
   const [listing, setListing] = useState<SftpListing | null>(null);
@@ -144,6 +147,8 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
   const [transfers, setTransfers] = useState<SftpTransfer[]>([]);
   const [dropActive, setDropActive] = useState(false);
   const [staging, setStaging] = useState(false);
+  const [operations, setOperations] = useState(0);
+  const working = loading || operations > 0 || staging;
 
   const requestSeq = useRef(0);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -170,6 +175,7 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
       requestSeq.current += 1;
       const ticket = requestSeq.current;
       setLoading(true);
+      setError(null);
       try {
         const result = await getBridge().sftpList(sessionId, next);
         if (ticket !== requestSeq.current) return;
@@ -188,17 +194,20 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
   );
 
   reloadRef.current = () => {
-    const current = pathRef.current;
+    const current = target ?? pathRef.current;
     if (current) void load(current);
   };
 
-  // A new tab is a new machine: nothing from the previous one may survive.
-  useEffect(() => {
+  // Reinitialize when SSH becomes ready as well as when switching tabs. Retries
+  // use the same effect so its cleanup also ignores replies from older attempts.
+  useLayoutEffect(() => {
     setOrigin(null);
     setOriginIssue(null);
     setListing(null);
     setError(null);
+    setLoading(false);
     setSelection([]);
+    setAnchorPath(null);
     setEditor(null);
     setMenu(null);
     setFollow(true);
@@ -217,11 +226,12 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
       });
     return () => {
       alive = false;
+      requestSeq.current += 1;
     };
-  }, [sessionId]);
+  }, [sessionId, sessionStatus, originAttempt]);
 
   // Every navigation — a click, a `cd`, the follow button — arrives here.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!origin || !target) return;
     void load(target);
   }, [origin, target, load]);
@@ -314,16 +324,7 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
   }, []);
 
   const refreshOrigin = useCallback(() => {
-    const id = sessionRef.current;
-    if (!id) return;
-    setOriginIssue(null);
-    void getBridge()
-      .sftpOrigin(id)
-      .then((value) => {
-        if (!value) setOriginIssue('noChannel');
-        else setOrigin(value);
-      })
-      .catch((failure: unknown) => setOriginIssue(errorMessage(failure)));
+    setOriginAttempt((attempt) => attempt + 1);
   }, []);
 
   /* -------------------------------------------------------------- selection */
@@ -363,6 +364,7 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
     async (paths: string[]) => {
       const id = sessionRef.current;
       if (!id || paths.length === 0) return;
+      setOperations((count) => count + 1);
       try {
         const destination = await getBridge().sftpDownload(id, paths);
         if (destination) {
@@ -373,6 +375,8 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
           tRef.current('error.unknown', { message: errorMessage(failure) }),
           'error',
         );
+      } finally {
+        setOperations((count) => count - 1);
       }
     },
     [],
@@ -393,6 +397,7 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
   const upload = useCallback(async (paths: string[], destination: string | null) => {
     const id = sessionRef.current;
     if (!id || !destination || paths.length === 0) return;
+    setOperations((count) => count + 1);
     try {
       await getBridge().sftpUpload(id, destination, paths);
       toastRef.current(tRef.current('sftp.uploaded', { path: destination }), 'success');
@@ -402,12 +407,15 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
         tRef.current('error.unknown', { message: errorMessage(failure) }),
         'error',
       );
+    } finally {
+      setOperations((count) => count - 1);
     }
   }, []);
 
   const pickAndUpload = useCallback(async () => {
     const destination = pathRef.current;
     if (!destination) return;
+    setOperations((count) => count + 1);
     try {
       const picked = await getBridge().sftpPickFiles();
       await upload(picked, destination);
@@ -416,6 +424,8 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
         tRef.current('error.unknown', { message: errorMessage(failure) }),
         'error',
       );
+    } finally {
+      setOperations((count) => count - 1);
     }
   }, [upload]);
 
@@ -423,16 +433,19 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
     const id = sessionRef.current;
     const destination = pathRef.current;
     if (!id || paths.length === 0) return;
+    setOperations((count) => count + 1);
     try {
       await getBridge().sftpRemove(id, paths);
       const label = paths.length === 1 ? nameOf(paths[0] ?? '') : String(paths.length);
       toastRef.current(tRef.current('sftp.deleted', { name: label }), 'success');
-      if (destination) void load(destination);
+      if (destination) await load(destination);
     } catch (failure) {
       toastRef.current(
         tRef.current('error.unknown', { message: errorMessage(failure) }),
         'error',
       );
+    } finally {
+      setOperations((count) => count - 1);
     }
   }, [load]);
 
@@ -445,6 +458,7 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
     setEditor(null);
     setDraft('');
     if (!name) return;
+    setOperations((count) => count + 1);
     try {
       if (active.kind === 'rename') {
         const destination = current ? joinPath(origin.style, current, name) : name;
@@ -463,6 +477,8 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
         tRef.current('error.unknown', { message: errorMessage(failure) }),
         'error',
       );
+    } finally {
+      setOperations((count) => count - 1);
     }
   }, [editor, load, origin]);
 
@@ -610,6 +626,9 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
   }
 
   if (originIssue) {
+    if (originIssue === 'noChannel' && session.status === 'connecting') {
+      return <LoadingSkeleton variant="files" label={t('status.connecting')} rows={9} />;
+    }
     const noChannel = originIssue === 'noChannel';
     return (
       <div className="info-empty-wrap">
@@ -629,6 +648,8 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
       </div>
     );
   }
+
+  if (!origin) return <LoadingSkeleton variant="files" rows={9} />;
 
   const menuEntry =
     menu && menu.paths.length === 1
@@ -719,7 +740,7 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
         className="sftp-list"
         role="listbox"
         aria-label={t('sidePanel.sftp')}
-        aria-busy={loading ? 'true' : undefined}
+        aria-busy={working || (!listing && !error) ? 'true' : undefined}
         tabIndex={0}
         data-drop={dropActive ? 'true' : undefined}
         onKeyDown={onListKeyDown}
@@ -809,7 +830,8 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
           </div>
         ))}
 
-        {entries.length === 0 && !loading ? (
+        {!listing && !error ? <LoadingSkeleton variant="files" rows={9} /> : null}
+        {entries.length === 0 && listing && !loading && !error ? (
           <div className="sftp-empty">
             <IconFolderSync size={20} />
             <p className="sftp-empty-title">{t('sftp.empty')}</p>
@@ -839,9 +861,10 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
         <div className="sftp-transfers">
           {staging ? (
             <div className="sftp-transfer" data-done="false">
+              <Spinner />
               <span className="sftp-transfer-name">{t('sftp.staging')}</span>
               <span className="sftp-transfer-bar" aria-hidden="true">
-                <span className="sftp-transfer-fill" style={{ width: '100%' }} />
+                <span className="sftp-transfer-fill" data-indeterminate="true" />
               </span>
             </div>
           ) : null}
@@ -868,7 +891,7 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
                 <span className="sftp-transfer-name">{transfer.name}</span>
                 <span className="sftp-transfer-value tnum">{transferLabel(transfer, t)}</span>
                 <span className="sftp-transfer-bar" aria-hidden="true">
-                  <span className="sftp-transfer-fill" style={{ width: `${percent}%` }} />
+                  <span className="sftp-transfer-fill" data-indeterminate={!transfer.done && !transfer.total ? 'true' : undefined} style={{ transform: `scaleX(${percent / 100})` }} />
                 </span>
               </div>
             );
@@ -882,15 +905,18 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
           className="icon-button"
           aria-label={t('sftp.refresh')}
           data-tip={t('sftp.refresh')}
+          disabled={working}
+          aria-busy={working}
           onClick={() => reloadRef.current()}
         >
-          <IconRefresh size={14} />
+          {working ? <Spinner /> : <IconRefresh size={14} />}
         </button>
         <button
           type="button"
           className="icon-button"
           aria-label={t('sftp.newFolder')}
           data-tip={t('sftp.newFolder')}
+          disabled={!listing || working}
           onClick={() => {
             setDraft('');
             setEditor({ kind: 'folder' });
@@ -903,22 +929,24 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
           className="icon-button"
           aria-label={t('sftp.upload')}
           data-tip={t('sftp.uploadHint')}
+          disabled={!listing || working}
+          aria-busy={staging}
           onClick={() => void pickAndUpload()}
         >
-          <IconUpload size={14} />
+          {staging ? <Spinner /> : <IconUpload size={14} />}
         </button>
         <button
           type="button"
           className="icon-button"
           aria-label={t('sftp.download')}
           data-tip={t('sftp.download')}
-          disabled={selection.length === 0}
+          disabled={selection.length === 0 || working}
           onClick={() => void download(selection)}
         >
           <IconDownload size={14} />
         </button>
         <span className="sftp-foot-status">
-          {selection.length > 0
+          {working ? <LoadingStatus label={t(loading && listing ? 'common.refreshing' : 'common.loading')} /> : selection.length > 0
             ? t('sftp.selected', { count: selection.length })
             : t('sftp.count', { count: entries.length })}
         </span>

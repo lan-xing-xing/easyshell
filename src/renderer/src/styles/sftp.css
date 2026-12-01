@@ -336,12 +336,24 @@
 
 .sftp-transfer-fill {
   display: block;
+  width: 100%;
   height: 100%;
   border-radius: 999px;
   background: var(--accent);
-  /* Progress is constant motion, so it eases linearly: width changes are read
-     as speed, and an eased bar reads as a stutter. */
-  transition: width var(--dur-press) linear;
+  transform-origin: left;
+  transition: transform var(--dur-press) linear;
+}
+
+.sftp-transfer-fill[data-indeterminate='true'] {
+  animation: sftp-progress 1.5s var(--ease-in-out) infinite;
+}
+@keyframes sftp-progress {
+  from { transform: translateX(-100%) scaleX(.35); }
+  to { transform: translateX(100%) scaleX(.35); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sftp-transfer-fill { transition: none; }
+  .sftp-transfer-fill[data-indeterminate='true'] { animation: loading-pulse 2s linear infinite; }
 }
 
 .sftp-transfer[data-done='true'] .sftp-transfer-fill {

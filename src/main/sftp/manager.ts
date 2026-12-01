@@ -236,7 +236,13 @@ export class SftpManager {
     if (cached) return cached;
     const created = this.createProvider(sessionId);
     this.providers.set(sessionId, created);
-    void created.catch(() => this.providers.delete(sessionId));
+    const forget = () => {
+      if (this.providers.get(sessionId) === created) this.providers.delete(sessionId);
+    };
+    void created.then((provider) => {
+      // A connecting session resolves without a channel; it does not reject.
+      if (!provider) forget();
+    }, forget);
     return created;
   }
 
