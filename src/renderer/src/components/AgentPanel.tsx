@@ -27,6 +27,7 @@ import type {
   SessionInfo,
 } from '@shared/types';
 import { getBridge } from '../bridge';
+import { LoadingStatus, Spinner } from './Loading';
 import { useT } from '../i18n';
 import type { TFn } from '../i18n';
 import { tabNumber } from '../lib/sessions';
@@ -81,6 +82,7 @@ const DOT_STATUS: Record<AgentTaskStatus, string> = {
 };
 
 function StatusDot({ status }: { status: AgentTaskStatus }) {
+  if (status === 'starting' || status === 'running') return <Spinner />;
   return <span className="agent-dot" data-status={DOT_STATUS[status]} aria-hidden="true" />;
 }
 
@@ -396,7 +398,7 @@ function NewTaskButton({ onCreate }: { onCreate: (options?: AgentTaskOptions) =>
           }
         }}
       >
-        <IconPlus size={14} />
+        {creating ? <Spinner /> : <IconPlus size={14} />}
         <IconChevronDown size={11} />
       </button>
 
@@ -928,9 +930,10 @@ function Composer({
             aria-label={t('agent.composer.attach')}
             data-tip={t('agent.composer.attach')}
             aria-busy={picking ? 'true' : undefined}
+            disabled={picking}
             onClick={() => void attach()}
           >
-            <IconPaperclip size={14} />
+            {picking ? <Spinner /> : <IconPaperclip size={14} />}
           </button>
         </div>
 
@@ -1013,7 +1016,7 @@ function Composer({
               data-tip={t('agent.composer.send')}
               aria-busy={sending ? 'true' : undefined}
             >
-              <IconSend size={14} />
+              {sending ? <Spinner /> : <IconSend size={14} />}
             </button>
           )}
         </div>
@@ -1061,6 +1064,8 @@ function Conversation({
   toolCalls,
   approvals,
   loading,
+  loadError,
+  onRetryLoad,
   onBack,
   onSend,
   onCancel,
@@ -1077,6 +1082,8 @@ function Conversation({
   toolCalls: AgentToolCallInfo[];
   approvals: AgentApprovalRequest[];
   loading: boolean;
+  loadError: string | null;
+  onRetryLoad: () => void;
   onBack: () => void;
   onSend: (text: string) => Promise<void>;
   onCancel: () => void;
@@ -1111,24 +1118,9 @@ function Conversation({
   }, [messages, toolCalls]);
 
 
-  /*
-   * The skeleton has to be earned.
-   *
-   * A task whose transcript is already in memory and whose agent session is
-   * still running opens instantly; raising the placeholder on the same frame
-   * would flash it for a single commit and then take it away. 120ms is below
-   * the threshold where a wait is noticed, and above the one where a frame of
-   * grey reads as a glitch.
-   */
-  const [waiting, setWaiting] = useState(false);
-  useEffect(() => {
-    if (!loading) {
-      setWaiting(false);
-      return;
-    }
-    const timer = window.setTimeout(() => setWaiting(true), 120);
-    return () => window.clearTimeout(timer);
-  }, [loading, task.id]);
+  // CSS defers the placeholder by 120ms without delaying usable data.
+  // Keep live/cached rows readable during replay; only an unread task needs a skeleton.
+  const waiting = loading && entries.length === 0;
 
   const setStick = useCallback((next: boolean) => {
     if (stickRef.current === next) return;
@@ -1263,19 +1255,18 @@ function Conversation({
       <div className="agent-body">
         <div
           className="agent-scroll"
+          aria-busy={loading}
           ref={scrollRef}
           onScroll={onScroll}
           onWheel={onWheel}
           onKeyDown={onKeyDown}
         >
-          {/* While the sheet is still filling, it shows the shape of an answer
-              instead of claiming there is nothing: the rows a replay is pushing
-              in are held back so they land in one piece, not as a shuffle. */}
+          {/* Preserve streamed/cached content; only unread transcripts need a placeholder. */}
           {waiting ? (
             <TranscriptSkeleton />
           ) : (
             <>
-              {!loading && entries.length === 0 ? (
+              {!loading && !loadError && entries.length === 0 ? (
                 <p className="agent-note">{t('agent.transcriptEmpty')}</p>
               ) : null}
               {entries.map((entry) =>
@@ -1291,6 +1282,15 @@ function Conversation({
               )}
             </>
           )}
+          {loading && entries.length > 0 ? <LoadingStatus label={t('agent.transcriptLoading')} /> : null}
+          {loadError ? (
+            <div className="loading-error" role="alert">
+              <p>{loadError}</p>
+              <button type="button" className="button" disabled={loading} onClick={onRetryLoad}>
+                {t('common.retry')}
+              </button>
+            </div>
+          ) : null}
           {task.error ? (
             <p className="agent-note" data-tone="danger">
               {t('agent.taskError', { message: task.error })}
@@ -1411,6 +1411,8 @@ export interface AgentPanelProps {
   /** Pending approvals for the open task. */
   approvals: AgentApprovalRequest[];
   loadingTranscript: boolean;
+  transcriptError: string | null;
+  onRetryTranscript: () => void;
   /** `options.mode` picks temp (default) or project; the panel chooses the directory. */
   onNewTask: (options?: AgentTaskOptions) => Promise<void>;
   onOpenTask: (id: string) => void;
@@ -1442,6 +1444,8 @@ export function AgentPanel({
   toolCalls,
   approvals,
   loadingTranscript,
+  transcriptError,
+  onRetryTranscript,
   onNewTask,
   onOpenTask,
   onBack,
@@ -1483,6 +1487,8 @@ export function AgentPanel({
       toolCalls={toolCalls}
       approvals={approvals}
       loading={loadingTranscript}
+      loadError={transcriptError}
+      onRetryLoad={onRetryTranscript}
       onBack={onBack}
       onSend={onSend}
       onCancel={onCancel}

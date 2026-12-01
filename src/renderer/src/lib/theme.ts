@@ -1,6 +1,24 @@
-import { resolveScheme } from '@shared/themes';
+import { DEFAULT_SCHEME_ID, resolveScheme } from '@shared/themes';
 import type { ColorScheme } from '@shared/themes';
 import type { Settings, ThemeMode } from '@shared/types';
+
+/** Only appearance hints are cached; bootstrap remains the source of truth. */
+export function rememberAppearance(appearance: Settings['appearance']): void {
+  try {
+    localStorage.setItem('easyshell.appearance', JSON.stringify({ theme: appearance.theme, colorScheme: appearance.colorScheme }));
+  } catch { /* Storage may be disabled. */ }
+}
+
+export function initialScheme(): ColorScheme {
+  const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+  try {
+    const cached = JSON.parse(localStorage.getItem('easyshell.appearance') ?? 'null');
+    if (cached && ['system', 'light', 'dark'].includes(cached.theme) && typeof cached.colorScheme === 'string') {
+      return resolveScheme(cached.colorScheme, effectiveDarkMode(cached.theme, dark));
+    }
+  } catch { /* Invalid or inaccessible cache: use the system preference. */ }
+  return resolveScheme(DEFAULT_SCHEME_ID, dark);
+}
 
 /** CSS custom property carrying each UI token. The mapping is the only place
  * that knows the variable names; components read the variables, nothing else. */

@@ -1,5 +1,9 @@
 export const en = {
   'app.name': 'EasyShell',
+  'app.starting': 'Preparing your workspace…',
+  'common.loading': 'Loading…',
+  'common.refreshing': 'Refreshing…',
+  'common.loadFailed': 'Could not load. Please try again.',
   'app.tagline': 'Minimal terminal for local shells, WSL and SSH',
 
   'kind.local': 'Local',

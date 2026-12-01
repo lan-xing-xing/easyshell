@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_SCHEME_ID, resolveScheme } from '@shared/themes';
 import {
   buildSshSpecFromProfile,
   removeSshProfile,
@@ -39,7 +38,8 @@ import type { TFn } from './i18n';
 import { copyText } from './lib/clipboard';
 import { errorMessage } from './lib/format';
 import { mergeSettings } from './lib/settings';
-import { activeScheme, applyScheme } from './lib/theme';
+import { activeScheme, applyScheme, initialScheme, rememberAppearance } from './lib/theme';
+import { LoadingSkeleton, LoadingStatus, Spinner, StartupScreen } from './components/Loading';
 import { AgentPanel } from './components/AgentPanel';
 import { ConnectionEditor } from './components/ConnectionManager';
 import { CredentialPromptBar } from './components/CredentialPromptBar';
@@ -73,8 +73,8 @@ import type { ToastItem, ToastLevel } from './components/Toasts';
 import { TooltipLayer } from './components/Tooltip';
 import { Welcome } from './components/Welcome';
 
-/** Paint the default scheme before React mounts so there is no white flash. */
-applyScheme(resolveScheme(DEFAULT_SCHEME_ID, window.matchMedia('(prefers-color-scheme: dark)').matches));
+/** Restore the last appearance before React mounts; bootstrap then verifies it. */
+applyScheme(initialScheme());
 
 /**
  * The sidebar opens menus for workspaces and saved hosts; the tab strip opens
@@ -117,8 +117,11 @@ function mergeById<T extends { id: string }>(snapshot: T[], live: T[]): T[] {
  */
 const TRANSCRIPT_HOLD_MS = 15_000;
 
-export function App() {
+export function App({ fontsReady = true }: { fontsReady?: boolean }) {
   const [boot, setBoot] = useState<BootstrapPayload | null>(null);
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [bootAttempt, setBootAttempt] = useState(0);
+  const [openingSessions, setOpeningSessions] = useState(0);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -142,6 +145,8 @@ export function App() {
   const [toolCallsByTask, setToolCallsByTask] = useState<Record<string, AgentToolCallInfo[]>>({});
   const [approvals, setApprovals] = useState<AgentApprovalRequest[]>([]);
   const [transcriptLoadingId, setTranscriptLoadingId] = useState<string | null>(null);
+  const [transcriptError, setTranscriptError] = useState<{ id: string; message: string } | null>(null);
+  const [transcriptAttempt, setTranscriptAttempt] = useState(0);
   /**
    * The terminal the agent treats as its target. It follows the front tab until
    * the composer picks one by hand, and a pinned tab that closes simply falls
@@ -222,20 +227,21 @@ export function App() {
   const locale: Locale = useMemo(() => {
     const requested = settings?.locale ?? 'auto';
     if (requested !== 'auto') return requested;
-    return boot?.platform.locale ?? 'en';
+    return boot?.platform.locale ?? (navigator.language.startsWith('zh') ? 'zh' : 'en');
   }, [settings?.locale, boot?.platform.locale]);
 
   const tRef = useRef<TFn>(tWith(locale));
   tRef.current = tWith(locale);
 
   const scheme = useMemo(
-    () => (settings ? activeScheme(settings, systemDark) : resolveScheme(DEFAULT_SCHEME_ID, systemDark)),
+    () => (settings ? activeScheme(settings, systemDark) : initialScheme()),
     [settings, systemDark],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     applyScheme(scheme);
-  }, [scheme]);
+    if (settings) rememberAppearance(settings.appearance);
+  }, [scheme, settings?.appearance]);
 
   useEffect(() => {
     const query = window.matchMedia('(prefers-color-scheme: dark)');
@@ -400,6 +406,7 @@ export function App() {
 
   useEffect(() => {
     let alive = true;
+    setBootError(null);
     void getBridge()
       .bootstrap()
       .then((payload) => {
@@ -412,12 +419,12 @@ export function App() {
       })
       .catch((error: unknown) => {
         if (!alive) return;
-        pushToast(tRef.current('error.unknown', { message: errorMessage(error) }), 'error');
+        setBootError(errorMessage(error));
       });
     return () => {
       alive = false;
     };
-  }, [pushToast]);
+  }, [pushToast, bootAttempt]);
 
   /* -------------------------------------------------------------- settings */
 
@@ -545,22 +552,21 @@ export function App() {
    * The flag stays up until both halves are done. The stored transcript is the
    * fast one; for a task restored from disk the slow one is `session/load`,
    * which replays the whole conversation back through the event stream. Releasing
-   * the flag after the first half is what made the sheet read "no messages yet"
-   * and then fill in all at once.
+   * the flag after the first half used to flash "no messages yet". Existing
+   * messages stay readable while replay finishes; unread tasks get a skeleton.
    */
   useLayoutEffect(() => {
     if (!openTaskId || loadedTranscripts.current.has(openTaskId)) return;
     const id = openTaskId;
     let alive = true;
+    let failed = false;
     setTranscriptLoadingId(id);
+    setTranscriptError(null);
 
     const stored = getBridge()
       .getAgentTranscript(id)
       .then((transcript) => {
         if (!alive) return;
-        // Marked read only once it has actually arrived: a fetch that was
-        // cancelled mid-flight (a re-open, a dev remount) is not a transcript.
-        loadedTranscripts.current.add(id);
         setMessagesByTask((prev) => ({
           ...prev,
           [id]: mergeById(transcript.messages, prev[id] ?? []),
@@ -572,6 +578,8 @@ export function App() {
       })
       .catch((error: unknown) => {
         if (!alive) return;
+        failed = true;
+        setTranscriptError({ id, message: errorMessage(error) });
         pushToast(tRef.current('error.unknown', { message: errorMessage(error) }), 'error');
       });
 
@@ -579,15 +587,26 @@ export function App() {
     // no-op for a task that never had one, and for a task still running.
     const replay = getBridge()
       .resumeAgentTask(id)
-      .catch(() => undefined);
+      .catch((error: unknown) => {
+        if (!alive) return;
+        failed = true;
+        setTranscriptError({ id, message: errorMessage(error) });
+      });
 
     const release = () => {
       if (alive) setTranscriptLoadingId((current) => (current === id ? null : current));
     };
-    const hold = window.setTimeout(release, TRANSCRIPT_HOLD_MS);
+    const hold = window.setTimeout(() => {
+      if (alive) setTranscriptError({ id, message: tRef.current('common.loadFailed') });
+      release();
+    }, TRANSCRIPT_HOLD_MS);
 
     void Promise.allSettled([stored, replay]).then(() => {
       window.clearTimeout(hold);
+      if (alive && !failed) {
+        loadedTranscripts.current.add(id);
+        setTranscriptError((current) => current?.id === id ? null : current);
+      }
       release();
     });
 
@@ -595,7 +614,7 @@ export function App() {
       alive = false;
       window.clearTimeout(hold);
     };
-  }, [openTaskId, pushToast]);
+  }, [openTaskId, pushToast, transcriptAttempt]);
 
   const createAgentTask = useCallback(async (options?: AgentTaskOptions) => {
     try {
@@ -688,6 +707,7 @@ export function App() {
 
   const createSession = useCallback(
     async (spec: SessionSpec) => {
+      setOpeningSessions((count) => count + 1);
       try {
         const session = await getBridge().createSession(spec);
         upsertSession(session);
@@ -700,6 +720,8 @@ export function App() {
       } catch (error) {
         pushToast(tRef.current('error.connect', { message: errorMessage(error) }), 'error');
         return false;
+      } finally {
+        setOpeningSessions((count) => count - 1);
       }
     },
     [pushToast, upsertSession],
@@ -1024,8 +1046,12 @@ export function App() {
 
   /* ----------------------------------------------------------------- render */
 
-  if (!boot || !settings) {
-    return <div className="boot" aria-hidden="true" />;
+  if (!boot || !settings || !fontsReady) {
+    return (
+      <LocaleProvider locale={locale}>
+        <StartupScreen error={bootError} onRetry={() => setBootAttempt((attempt) => attempt + 1)} />
+      </LocaleProvider>
+    );
   }
 
   const t = tRef.current;
@@ -1138,7 +1164,13 @@ export function App() {
             data-view={connections ? 'connection' : settingsOpen ? 'settings' : 'terminal'}
           >
             <div className="terminal-stage" data-empty={sessions.length === 0 ? 'true' : undefined}>
-              {sessions.length === 0 ? (
+              {openingSessions > 0 ? (
+                <div className={sessions.length === 0 ? 'terminal-loading' : 'terminal-opening'}>
+                  <LoadingStatus label={t('status.connecting')} />
+                  {sessions.length === 0 ? <LoadingSkeleton variant="terminal" /> : null}
+                </div>
+              ) : null}
+              {sessions.length === 0 && openingSessions === 0 ? (
                 <Welcome
                   version={boot.platform.appVersion}
                   onNewTerminal={() => openLocal()}
@@ -1168,7 +1200,7 @@ export function App() {
                     ) : null}
                     {session.status !== 'connected' ? (
                       <div className="terminal-state" data-status={session.status}>
-                        <span className="status-dot" data-status={session.status} aria-hidden="true" />
+                        {session.status === 'connecting' ? <Spinner /> : <span className="status-dot" data-status={session.status} aria-hidden="true" />}
                         {t(`status.${session.status}`)}
                       </div>
                     ) : null}
@@ -1225,6 +1257,11 @@ export function App() {
                       openTaskId ? approvals.filter((item) => item.taskId === openTaskId) : []
                     }
                     loadingTranscript={openTaskId !== null && transcriptLoadingId === openTaskId}
+                    transcriptError={transcriptError?.id === openTaskId ? transcriptError.message : null}
+                    onRetryTranscript={() => {
+                      if (openTaskId) loadedTranscripts.current.delete(openTaskId);
+                      setTranscriptAttempt((attempt) => attempt + 1);
+                    }}
                     onNewTask={createAgentTask}
                     onOpenTask={setOpenTaskId}
                     onBack={() => setOpenTaskId(null)}
@@ -1235,8 +1272,11 @@ export function App() {
                     onSetMode={setAgentMode}
                     onOpenSettings={openSettingsPage}
                   />
+                ) : !activeSession && openingSessions > 0 ? (
+                  <LoadingSkeleton variant={sidePanel === 'sftp' ? 'files' : 'rows'} label={t('status.connecting')} />
                 ) : sidePanel === 'sftp' ? (
                   <SftpPanel
+                    key={activeSession?.id ?? 'empty'}
                     session={activeSession}
                     onToast={pushToast}
                     onNewTerminal={() => openLocal()}

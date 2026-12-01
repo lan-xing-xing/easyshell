@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { LoadingSkeleton, Spinner } from './Loading';
 import type { ComponentType } from 'react';
 import type { AgentCliDetection } from '@shared/agents';
 import { agentCliById, isDetectedAgentSelected } from '@shared/agents';
@@ -117,21 +118,27 @@ function AgentCliCards({
 }) {
   const t = useT();
   const [detections, setDetections] = useState<AgentCliDetection[] | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const detectionSeq = useRef(0);
 
   const detect = useCallback(async () => {
+    const ticket = ++detectionSeq.current;
     setBusy(true);
+    setFailed(false);
     try {
-      setDetections(await getBridge().detectAgentClis());
+      const result = await getBridge().detectAgentClis();
+      if (ticket === detectionSeq.current) setDetections(result);
     } catch {
-      setDetections([]);
+      if (ticket === detectionSeq.current) setFailed(true);
     } finally {
-      setBusy(false);
+      if (ticket === detectionSeq.current) setBusy(false);
     }
   }, []);
 
   useEffect(() => {
     void detect();
+    return () => { detectionSeq.current += 1; };
   }, [detect]);
 
   return (
@@ -148,13 +155,14 @@ function AgentCliCards({
           disabled={busy}
           aria-busy={busy ? 'true' : undefined}
         >
-          <IconRefresh size={13} />
+          {busy ? <Spinner /> : <IconRefresh size={13} />}
           {busy ? t('settings.agent.cli.detecting') : t('settings.agent.cli.redetect')}
         </button>
       </div>
 
+      {failed ? <p className="loading-error" role="alert">{t('common.loadFailed')}</p> : null}
       {detections === null ? (
-        <p className="settings-note">{t('settings.agent.cli.detecting')}</p>
+        busy ? <LoadingSkeleton variant="cards" rows={4} label={t('settings.agent.cli.detecting')} /> : null
       ) : (
         <div
           className="settings-cli-grid"
@@ -380,21 +388,24 @@ function PluginsPanel({
 }) {
   const t = useT();
   const [plugins, setPlugins] = useState<PluginInfo[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
+    setFailed(false);
     void getBridge()
       .listPlugins()
       .then((list) => {
         if (!cancelled) setPlugins(list);
       })
       .catch(() => {
-        if (!cancelled) setPlugins([]);
+        if (!cancelled) setFailed(true);
       });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [attempt]);
 
   const setEnabled = (plugin: PluginInfo, enabled: boolean) => {
     patch({
@@ -410,8 +421,18 @@ function PluginsPanel({
 
       <div className="settings-block">
         <p className="settings-block-title">{t('settings.plugins.installed')}</p>
-        {plugins === null ? (
-          <p className="settings-note">{t('settings.plugins.loading')}</p>
+        {failed ? (
+          <div className="loading-error" role="alert">
+            <p>{t('common.loadFailed')}</p>
+            <button type="button" className="button" onClick={() => {
+              setFailed(false);
+              setAttempt((value) => value + 1);
+            }}>
+              {t('common.retry')}
+            </button>
+          </div>
+        ) : plugins === null ? (
+          <LoadingSkeleton rows={5} label={t('settings.plugins.loading')} />
         ) : plugins.length === 0 ? (
           <p className="settings-note">{t('settings.plugins.empty')}</p>
         ) : (
@@ -1032,6 +1053,7 @@ export function SettingsPage({
                   disabled={applying}
                   aria-busy={applying ? 'true' : undefined}
                 >
+                  {applying ? <Spinner /> : null}
                   {applying ? t('settings.identity.applying') : t('settings.identity.apply')}
                 </button>
                 <button type="button" className="button" onClick={() => void revealLocation()}>

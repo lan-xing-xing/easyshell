@@ -544,6 +544,7 @@
  * here would move the scroll position the loaded transcript is pinned to.
  */
 .agent-skeleton {
+  animation: loading-reveal var(--dur-in) var(--ease-out) 120ms both;
   position: relative;
   display: flex;
   flex-direction: column;

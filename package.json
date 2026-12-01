@@ -17,6 +17,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "e2e": "node tests/e2e/smoke.mjs",
+    "e2e:loading": "node tests/e2e/loading.mjs",
     "e2e:deep": "node tests/e2e/deep.mjs",
     "e2e:ssh": "node tests/e2e/ssh.mjs",
     "e2e:scrollbar": "node tests/e2e/scrollbar.mjs",

@@ -1,7 +1,9 @@
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { LoadingSkeleton, LoadingStatus } from './Loading';
+import { useT } from '../i18n';
 import type { ColorScheme } from '@shared/themes';
 import type { Settings } from '@shared/types';
 import { getBridge } from '../bridge';
@@ -85,6 +87,10 @@ export function TerminalPane({
   onPasteRequest,
   onCopyFailed,
 }: TerminalPaneProps) {
+  const t = useT();
+  const [ready, setReady] = useState(false);
+  const [attachFailed, setAttachFailed] = useState(false);
+  const [attachAttempt, setAttachAttempt] = useState(0);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const thumbRef = useRef<HTMLDivElement | null>(null);
@@ -99,6 +105,8 @@ export function TerminalPane({
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
+    setReady(false);
+    setAttachFailed(false);
     const bridge = getBridge();
     const appearance = latest.current.settings.appearance;
 
@@ -346,9 +354,9 @@ export function TerminalPane({
         .attachSession(sessionId)
         .then((snapshot) => {
           if (disposed) return;
-          term.write(snapshot.data);
+          term.write(snapshot.data, () => { if (!disposed) setReady(true); });
         })
-        .catch(() => undefined);
+        .catch(() => { if (!disposed) setAttachFailed(true); });
     });
 
     register(sessionId, {
@@ -378,7 +386,7 @@ export function TerminalPane({
       lastSize.current = { cols: 0, rows: 0 };
       term.dispose();
     };
-  }, [sessionId, register]);
+  }, [sessionId, register, attachAttempt]);
 
   // Settings can change while the session runs: re-apply metrics and palette.
   useEffect(() => {
@@ -410,7 +418,19 @@ export function TerminalPane({
   }, [active]);
 
   return (
-    <div className="terminal-host" ref={hostRef}>
+    <div className="terminal-host" ref={hostRef} aria-busy={!ready && !attachFailed}>
+      {!ready ? (
+        <div className="terminal-loading">
+          {attachFailed ? (
+            <div className="loading-error" role="alert">
+              <p>{t('common.loadFailed')}</p>
+              <button type="button" className="button" onClick={() => setAttachAttempt((value) => value + 1)}>
+                {t('common.retry')}
+              </button>
+            </div>
+          ) : <><LoadingStatus /><LoadingSkeleton variant="terminal" rows={5} /></>}
+        </div>
+      ) : null}
       {/*
         Inside the host so it inherits the pane's insets, and inside the gutter
         the fit addon already reserves for a scrollbar. Kept out of the tab order:

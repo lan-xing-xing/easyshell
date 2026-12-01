@@ -5,6 +5,7 @@ import type { TFn } from '../i18n';
 import { formatDateTime, formatMemory, formatPort } from '../lib/format';
 import { IconCopy, IconRefresh, IconTerminal } from './Icons';
 import { InfoGroup, InfoRow } from './InfoRows';
+import { LoadingSkeleton, Spinner } from './Loading';
 
 type PanelSection = 'overview' | 'system' | 'chain' | 'raw';
 
@@ -116,14 +117,15 @@ export function SessionInfoPanel({
 }: SessionInfoPanelProps) {
   const t = useT();
   const [section, setSection] = useState<PanelSection>('overview');
-  const [refreshing, setRefreshing] = useState(false);
+  const [refreshingId, setRefreshingId] = useState<string | null>(null);
+  const refreshing = !!session && refreshingId === session.id;
 
   const refresh = async (id: string) => {
-    setRefreshing(true);
+    setRefreshingId(id);
     try {
       await onRefresh(id);
     } finally {
-      setRefreshing(false);
+      setRefreshingId((current) => current === id ? null : current);
     }
   };
 
@@ -152,6 +154,10 @@ export function SessionInfoPanel({
   const endpoint = session.metadata.endpoint;
   const os = session.metadata.os;
   const probed = typeof os.probedAt === 'number' || Boolean(os.hostname);
+  const probing = refreshing || session.status === 'connecting' || (
+    session.status === 'connected' && session.probe.enabled && !probed &&
+    !session.probe.lastAt && !session.probe.lastError && !os.probeError
+  );
   const chain = endpoint.chain;
 
   return (
@@ -172,7 +178,7 @@ export function SessionInfoPanel({
         ))}
       </div>
 
-      <div className="info-body">
+      <div className="info-body" aria-busy={probing}>
         {section === 'overview' ? (
           <>
             <InfoGroup title={t('sessionInfo.session')}>
@@ -229,8 +235,9 @@ export function SessionInfoPanel({
               <InfoRow label={t('sessionInfo.probeChannel')} value={session.probe.channel} mono />
               <InfoRow label={t('sessionInfo.probeError')} value={os.probeError} tone="danger" />
             </InfoGroup>
-          ) : (
+          ) : probing ? <LoadingSkeleton rows={11} /> : (
             <div className="info-empty">
+              {session.probe.lastError || os.probeError ? <p role="alert">{session.probe.lastError ?? os.probeError}</p> : null}
               <p>{t('sessionInfo.empty')}</p>
               <button type="button" className="button" onClick={() => void refresh(session.id)}>
                 <IconRefresh size={14} />
@@ -278,10 +285,10 @@ export function SessionInfoPanel({
           aria-label={t('sessionInfo.refresh')}
           data-tip={t('sessionInfo.refresh')}
           onClick={() => void refresh(session.id)}
-          disabled={refreshing}
-          aria-busy={refreshing ? 'true' : undefined}
+          disabled={probing}
+          aria-busy={probing ? 'true' : undefined}
         >
-          <IconRefresh size={14} />
+          {probing ? <Spinner /> : <IconRefresh size={14} />}
         </button>
         <button
           type="button"

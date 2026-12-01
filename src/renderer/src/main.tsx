@@ -1,11 +1,12 @@
 import '@xterm/xterm/css/xterm.css';
 import './styles/app.css';
-import { StrictMode } from 'react';
+import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 
 const container = document.getElementById('root');
 if (!container) throw new Error('root container missing');
+const root = createRoot(container);
 
 /*
  * xterm measures its cell from the font and then never re-measures on its own,
@@ -18,15 +19,19 @@ if (!container) throw new Error('root container missing');
  * bold that stays in the scrollback - one listing then shows two kinds of bold,
  * the odd word fatter and a hair taller than the words beside it.
  */
-void Promise.all([
+const terminalFonts = Promise.all([
   document.fonts.load('13px "Sarasa Mono SC"'),
   document.fonts.load('bold 13px "Sarasa Mono SC"'),
-])
-  .catch(() => undefined)
-  .then(() => {
-    createRoot(container).render(
-      <StrictMode>
-        <App />
-      </StrictMode>,
-    );
-  });
+]).catch(() => undefined);
+
+function FontReadyApp() {
+  const [fontsReady, setFontsReady] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    void terminalFonts.then(() => { if (alive) setFontsReady(true); });
+    return () => { alive = false; };
+  }, []);
+  return <App fontsReady={fontsReady} />;
+}
+
+root.render(<StrictMode><FontReadyApp /></StrictMode>);

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { Spinner } from './Loading';
 import {
   createSshProfile,
   normalizeLoginCommands,
@@ -81,6 +82,7 @@ export function ConnectionEditor({
   const [submitted, setSubmitted] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [pickingKey, setPickingKey] = useState(false);
   const [testOk, setTestOk] = useState(false);
 
   const issues = useMemo(() => validateSshProfile(draft), [draft]);
@@ -135,11 +137,15 @@ export function ConnectionEditor({
   };
 
   const pickKey = async () => {
+    if (pickingKey) return;
+    setPickingKey(true);
     try {
       const path = await onPickKey();
       if (path) patch({ privateKeyPath: path });
     } catch {
       /* the native dialog was dismissed; keep the current path */
+    } finally {
+      setPickingKey(false);
     }
   };
 
@@ -310,9 +316,11 @@ export function ConnectionEditor({
                       type="button"
                       className="button"
                       data-testid="profile-pick-key"
+                      disabled={pickingKey}
+                      aria-busy={pickingKey}
                       onClick={() => void pickKey()}
                     >
-                      <IconFolder size={13} />
+                      {pickingKey ? <Spinner /> : <IconFolder size={13} />}
                       {t('connections.pickKey')}
                     </button>
                   </div>
@@ -413,9 +421,10 @@ export function ConnectionEditor({
             data-testid="profile-test"
             data-ok={testOk ? 'true' : undefined}
             disabled={testing}
+            aria-busy={testing}
             onClick={() => void runTest()}
           >
-            {testOk ? <IconCheck size={13} /> : null}
+            {testing ? <Spinner /> : testOk ? <IconCheck size={13} /> : null}
             {testing ? t('connections.testing') : t('connections.test')}
           </button>
           <button

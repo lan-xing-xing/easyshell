@@ -1,5 +1,9 @@
 export const zh = {
   'app.name': 'EasyShell',
+  'app.starting': '正在准备工作区…',
+  'common.loading': '正在加载…',
+  'common.refreshing': '正在刷新…',
+  'common.loadFailed': '加载失败，请重试。',
   'app.tagline': '本地终端、WSL 与 SSH 的极简终端',
 
   'kind.local': '本地',

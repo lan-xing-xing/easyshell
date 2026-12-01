@@ -1,0 +1,79 @@
+/* Waiting is feedback, never a transition on navigation. Only opacity and
+   transforms animate; the reserved layout is stable from the first render. */
+.loading-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.loading-spinner {
+  display: inline-block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: loading-spin 1s linear infinite, loading-reveal var(--dur-in) var(--ease-out) 120ms both;
+}
+.loading-status {
+  animation: loading-reveal var(--dur-in) var(--ease-out) 120ms both;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.loading-skeleton { padding: 16px; min-width: 0; }
+.loading-skeleton-content {
+  display: grid;
+  gap: 14px;
+  animation: loading-reveal var(--dur-in) var(--ease-out) 120ms both;
+}
+.loading-skeleton-row { display: flex; align-items: center; gap: 12px; min-height: 22px; }
+.loading-block {
+  display: block;
+  height: 10px;
+  border-radius: 4px;
+  background: var(--border-strong);
+  animation: loading-pulse 1.5s var(--ease-in-out) infinite;
+}
+.loading-block-leading { width: 25%; }
+.loading-block-text { width: 45%; }
+.loading-block-detail { width: 15%; margin-left: auto; }
+.loading-skeleton-row:nth-child(2n) .loading-block-text { width: 32%; }
+.loading-skeleton-files .loading-skeleton-content { gap: 1px; }
+.loading-skeleton-files .loading-skeleton-row { min-height: 28px; gap: 8px; }
+.sftp-list > .loading-skeleton-files { padding: 0 8px; }
+.loading-skeleton-files .loading-block-leading { width: 16px; height: 16px; }
+.loading-skeleton-cards { padding: 0; }
+.loading-skeleton-cards .loading-skeleton-content { grid-template-columns: repeat(auto-fill, minmax(214px, 1fr)); gap: 8px; }
+.loading-skeleton-cards .loading-skeleton-row { flex-direction: column; align-items: flex-start; padding: 16px; min-height: 130px; border: 1px solid var(--border); border-radius: var(--radius-control); }
+.loading-skeleton-cards .loading-block-text { width: 85%; }
+.loading-skeleton-cards .loading-block-detail { width: 60%; margin: 0; }
+.loading-skeleton-terminal .loading-skeleton-row { justify-content: flex-start; }
+.loading-skeleton-terminal .loading-block-leading { width: 12px; }
+.loading-skeleton-terminal .loading-block-detail { display: none; }
+.loading-error { padding: 16px; color: var(--danger); overflow-wrap: anywhere; }
+.terminal-loading { position: absolute; inset: 0; z-index: 2; background: var(--terminal-bg); pointer-events: none; }
+.terminal-loading .loading-status { margin: 20px; color: var(--terminal-fg); }
+.terminal-loading .loading-error { pointer-events: auto; }
+.terminal-opening { position: absolute; top: 12px; right: 16px; z-index: 3; padding: 8px 12px; border-radius: var(--radius-control); background: var(--surface); }
+.startup-screen { height: 100%; display: flex; gap: var(--shell-gap); padding: 10px; background: var(--canvas); }
+.startup-rail { width: var(--sidebar-width); flex: none; }
+.startup-sheet { width: var(--sheet-width); flex: none; }
+.startup-rail, .startup-sheet { border-radius: var(--radius-card); background: var(--surface); padding-top: 36px; }
+.startup-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.startup-title { height: var(--tabbar-height); color: var(--text-muted); padding: 6px 12px; }
+.startup-content { flex: 1; display: grid; place-items: center; border-radius: var(--radius-card); background: var(--terminal-bg); }
+.startup-content .loading-status { color: var(--terminal-fg); }
+@keyframes loading-spin { to { transform: rotate(360deg); } }
+@keyframes loading-reveal { from { opacity: 0; } to { opacity: 1; } }
+@keyframes loading-pulse { 0%, 100% { opacity: .4; } 50% { opacity: .8; } }
+@media (prefers-reduced-motion: reduce) {
+  .loading-spinner { animation: loading-pulse 2s linear infinite; }
+  .loading-block { animation: none; opacity: .55; }
+  .loading-skeleton-content { animation: loading-reveal var(--dur-in) linear 120ms both; }
+}

@@ -1,7 +1,8 @@
-import { BrowserWindow, app, screen, shell } from 'electron';
+import { BrowserWindow, app, nativeTheme, screen, shell } from 'electron';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Settings } from '../shared/types';
+import { resolveScheme } from '../shared/themes';
 
 /**
  * Path of the window / taskbar icon.
@@ -52,7 +53,9 @@ const MIN_WINDOW_WIDTH =
 const MAC_TRAFFIC_LIGHTS = { x: 16, y: 8 };
 
 export function createWindow(settings: Settings, isDev: boolean): BrowserWindow {
-  const dark = settings.appearance.theme !== 'light';
+  const dark = settings.appearance.theme === 'dark' ||
+    (settings.appearance.theme !== 'light' && nativeTheme.shouldUseDarkColors);
+  const scheme = resolveScheme(settings.appearance.colorScheme, dark);
   // A default or persisted size can be wider than the screen it wakes up on; a
   // window larger than the work area opens partly off-screen with no way back.
   const workArea = screen.getPrimaryDisplay().workAreaSize;
@@ -67,7 +70,7 @@ export function createWindow(settings: Settings, isDev: boolean): BrowserWindow 
     minWidth,
     minHeight: 400,
     show: false,
-    backgroundColor: dark ? '#0f1116' : '#eef2fa',
+    backgroundColor: scheme.ui.canvas,
     /*
      * macOS keeps its own frame but hides the title bar, so the traffic lights
      * float over the page. They are the other half of the renderer's
