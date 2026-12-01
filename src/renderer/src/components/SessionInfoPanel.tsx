@@ -47,35 +47,42 @@ function ChainHop({
   current: boolean;
 }) {
   const t = useT();
+  const identity = hop.identity;
+  const access = hop.access;
   return (
     <li className="chain-hop" data-current={current ? 'true' : undefined}>
       <span className="chain-node" aria-hidden="true" />
       <div className="chain-body">
         <div className="chain-head">
-          <span className="chain-label">{hop.label}</span>
+          <span className="chain-label">{identity?.hostname ? `${identity.user ? `${identity.user}@` : ''}${identity.hostname}` : hop.label}</span>
           <span className={current ? 'chain-badge chain-badge-current' : 'chain-badge'}>
             {t(`sessionInfo.hop.${position}`)}
           </span>
         </div>
+        <div className="chain-facts">
+          <h4 className="chain-section-title">{t('sessionInfo.actualHost')}</h4>
+          {identity ? (
+            <dl className="info-list">
+              <InfoRow label={t('sessionInfo.hostname')} value={identity.hostname} mono />
+              <InfoRow label={t('sessionInfo.user')} value={identity.user} mono />
+              <InfoRow label={t('sessionInfo.ips')} value={identity.ips?.join(', ')} mono />
+              {identity.os ? <InfoRow label={t('sessionInfo.os')} value={identity.os} /> : null}
+              <InfoRow label={t('sessionInfo.identitySource')} value={t(`sessionInfo.identity.${identity.source}`)} />
+            </dl>
+          ) : <p className="chain-hint">{t('sessionInfo.identityUnknown')}</p>}
+          <h4 className="chain-section-title">{t('sessionInfo.access')}</h4>
+          <dl className="info-list">
+            <InfoRow label={t('sessionInfo.accessMethod')} value={t(`sessionInfo.method.${access?.method ?? 'unknown'}`)} />
+            {access ? <InfoRow label={t('sessionInfo.origin')} value={t(`sessionInfo.via.${access.via}`)} /> : null}
+            {access?.host ? <InfoRow label={t('sessionInfo.accessHost')} value={access.host} mono /> : null}
+            {access?.port ? <InfoRow label={t('sessionInfo.accessPort')} value={formatPort(access.port)} mono /> : null}
+            {access?.username ? <InfoRow label={t('sessionInfo.accessUser')} value={access.username} mono /> : null}
+            {access?.distribution ? <InfoRow label={t('sessionInfo.distribution')} value={access.distribution} /> : null}
+          </dl>
+          {hop.sameHost ? <p className="chain-hint">{t('sessionInfo.sameHost')}</p> : null}
+          {access?.method === 'unknown' ? <p className="chain-hint">{t('sessionInfo.accessUnknown')}</p> : null}
+        </div>
         <div className="chain-meta">
-          <span>
-            <span className="chain-meta-key">{t('sessionInfo.host')}</span>
-            {hop.host ?? t('common.none')}
-          </span>
-          {hop.hostname && hop.hostname !== hop.host ? (
-            <span>
-              <span className="chain-meta-key">{t('sessionInfo.hostname')}</span>
-              {hop.hostname}
-            </span>
-          ) : null}
-          <span>
-            <span className="chain-meta-key">{t('sessionInfo.user')}</span>
-            {hop.username ?? t('common.none')}
-          </span>
-          <span>
-            <span className="chain-meta-key">{t('sessionInfo.port')}</span>
-            {formatPort(hop.port) ?? t('common.none')}
-          </span>
           <span>
             <span className="chain-meta-key">{t('sessionInfo.confidence')}</span>
             {t(`sessionInfo.confidence.${hop.confidence}`)}
@@ -159,6 +166,7 @@ export function SessionInfoPanel({
     !session.probe.lastAt && !session.probe.lastError && !os.probeError
   );
   const chain = endpoint.chain;
+  const current = chain.at(-1);
 
   return (
     <>
@@ -206,12 +214,12 @@ export function SessionInfoPanel({
             </InfoGroup>
             <InfoGroup title={t('sessionInfo.location')}>
               <InfoRow label={t('sessionInfo.displayName')} value={endpoint.displayName} />
-              <InfoRow label={t('sessionInfo.host')} value={endpoint.host} mono />
-              {endpoint.hostname && endpoint.hostname !== endpoint.host ? (
-                <InfoRow label={t('sessionInfo.hostname')} value={endpoint.hostname} mono />
-              ) : null}
-              <InfoRow label={t('sessionInfo.port')} value={formatPort(endpoint.port)} mono />
-              <InfoRow label={t('sessionInfo.user')} value={endpoint.username} mono />
+              <InfoRow label={t('sessionInfo.hostname')} value={current?.identity?.hostname ?? endpoint.hostname} mono />
+              <InfoRow label={t('sessionInfo.ips')} value={current?.identity?.ips?.join(', ') ?? os.ips?.join(', ')} mono />
+              <InfoRow label={t('sessionInfo.user')} value={current?.identity?.user ?? os.user} mono />
+              <InfoRow label={t('sessionInfo.accessHost')} value={current?.access ? current.access.host : endpoint.host} mono />
+              <InfoRow label={t('sessionInfo.accessPort')} value={formatPort(current?.access ? current.access.port : endpoint.port)} mono />
+              <InfoRow label={t('sessionInfo.accessUser')} value={current?.access?.username} mono />
               <InfoRow label={t('sessionInfo.distribution')} value={endpoint.distribution} />
               <InfoRow label={t('sessionInfo.source')} value={t(`sessionInfo.source.${endpoint.source}`)} />
             </InfoGroup>

@@ -305,7 +305,7 @@ export class NestedDetector {
   private line = new CommandLine();
   /** Output not read yet: the tail of the last chunk, kept for split lines. */
   private pending = '';
-  private lastTitleHost: string | undefined;
+  private lastTitleIdentity: string | undefined;
   private lastPopAt = 0;
 
   constructor(private enabled = true) {}
@@ -418,8 +418,9 @@ export class NestedDetector {
       const username = parsed[1];
       const host = parsed[2];
       if (!host || !/[a-z]/i.test(host)) continue;
-      if (host === this.lastTitleHost) continue;
-      this.lastTitleHost = host;
+      const identity = `${username ?? ''}@${host}`;
+      if (identity === this.lastTitleIdentity) continue;
+      this.lastTitleIdentity = identity;
       signals.push({ type: 'title', host, username, label: username ? `${username}@${host}` : host });
     }
 
@@ -486,7 +487,7 @@ export class NestedDetector {
   reset(): void {
     this.line.reset();
     this.pending = '';
-    this.lastTitleHost = undefined;
+    this.lastTitleIdentity = undefined;
     this.lastPopAt = 0;
   }
 }
@@ -691,6 +692,7 @@ export function analyseCommandLine(rawLine: string, now = Date.now()): NestedSig
     return {
       type: 'push',
       hop: {
+        access: { method: command.startsWith('mosh ') ? 'mosh' : 'ssh', via: 'command', ...target, port: target.port ?? SSH_DEFAULT_PORT },
         label: target.username ? `${target.username}@${target.host}` : target.host,
         host: target.host,
         username: target.username,
@@ -710,7 +712,7 @@ export function analyseCommandLine(rawLine: string, now = Date.now()): NestedSig
     const port = telnet[2] ? Number(telnet[2]) : undefined;
     return {
       type: 'push',
-      hop: { label: host, host, port, detectedBy: 'command-line', confidence: 'medium', at: now },
+      hop: { access: { method: 'telnet', via: 'command', host, port }, label: host, host, port, detectedBy: 'command-line', confidence: 'medium', at: now },
     };
   }
 
@@ -721,6 +723,7 @@ export function analyseCommandLine(rawLine: string, now = Date.now()): NestedSig
       // Still the same machine: the user changes, the host does not. Marking it
       // keeps the address, the port and everything already probed about it.
       hop: {
+        access: { method: /^sudo\b/.test(command) ? 'sudo' : 'su', via: 'command', username: userSwitch.user },
         label: `${userSwitch.user} (su)`,
         username: userSwitch.user,
         sameHost: true,
@@ -736,7 +739,7 @@ export function analyseCommandLine(rawLine: string, now = Date.now()): NestedSig
     const distribution = wsl[1] ?? 'WSL';
     return {
       type: 'push',
-      hop: { label: distribution, detectedBy: 'command-line', confidence: 'medium', at: now },
+      hop: { access: { method: 'wsl', via: 'command', distribution }, label: distribution, detectedBy: 'command-line', confidence: 'medium', at: now },
     };
   }
 

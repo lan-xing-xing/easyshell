@@ -459,6 +459,6 @@ describe('a shell that timed itself out', () => {
 
     const after = session(manager, id).metadata.endpoint;
     expect(after.chain).toHaveLength(1);
-    expect(after.displayName).toBe('bash');
+    expect(after.displayName).toBe('alice@203.0.113.2');
   });
 });

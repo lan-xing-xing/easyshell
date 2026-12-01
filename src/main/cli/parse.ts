@@ -233,7 +233,8 @@ function buildSshSpec(
       auth,
       hostKeyPolicy: ctx.hostKeyPolicy,
     },
-    title: `${username}@${host}`,
+    // Let the session's automatic title follow the observed host. This tuple
+    // may be a temporary gateway login, not a user-supplied title.
     // `ssh host uptime` means "run this and exit"; the closest thing a
     // terminal can do is type it into the fresh shell.
     initialCommand: fields.remoteCommand,

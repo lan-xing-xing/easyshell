@@ -101,6 +101,7 @@ describe('parseInvocation', () => {
       hostKeyPolicy: 'accept-new',
     });
     expect(spec.origin).toMatchObject({ type: 'cli', via: 'newtab' });
+    expect(spec.title).toBeUndefined();
   });
 
   it('collects Xshell switches into a single session', () => {

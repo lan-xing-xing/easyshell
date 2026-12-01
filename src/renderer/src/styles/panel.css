@@ -353,6 +353,16 @@
   font-size: 11px;
 }
 
+.chain-facts { margin: 8px 0; }
+.chain-section-title {
+  margin: 10px 0 4px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 550;
+}
+.chain-hint { margin: 4px 0; color: var(--text-faint); font-size: 11px; line-height: 1.6; }
+.chain-facts .info-row { padding: 4px 0; }
+
 .chain-meta-key {
   margin-right: 4px;
   color: var(--text-faint);

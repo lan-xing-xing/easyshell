@@ -86,10 +86,10 @@ describe('adoptTitle', () => {
     });
   });
 
-  it('never renames the first hop, and ignores a repeated title', () => {
+  it('names the first observed shell without losing its ingress, and ignores a repeated title', () => {
     const chain = [bastion()];
-    expect(adoptTitle(chain, { host: 'jump', label: 'jump' }).changed).toBe(false);
-    expect(chain[0]?.label).toBe('sso-demo@192.0.2.6');
+    expect(adoptTitle(chain, { host: 'asset-01', username: 'root', label: 'root@asset-01' }).changed).toBe(true);
+    expect(chain[0]).toMatchObject({ label: 'root@asset-01', host: '192.0.2.6', port: 60022 });
 
     const inner = [bastion(), typedSsh()];
     adoptTitle(inner, { host: 'inner-01', username: 'bob', label: 'bob@inner-01' });

@@ -23,6 +23,7 @@ import {
   endpointFromChain,
   namesAgree,
   popHop,
+  recordHostIdentity,
 } from '../metadata/chain';
 import type { NestedSignal } from '../metadata/nested';
 import {
@@ -872,7 +873,7 @@ export class SessionManager {
     const runtime = this.runtimes.get(id);
     if (!runtime) return null;
     const depth = runtime.info.metadata.endpoint.chain.length;
-    if (depth > 1 && runtime.backend?.posixShell) {
+    if (this.needsShellProbe(runtime) && runtime.backend?.posixShell) {
       // Manual refresh on a nested login: the side channel still answers for the
       // outer host, so the only way to answer for this one is the shell.
       runtime.shellProbeAttempts = 0;
@@ -1010,8 +1011,11 @@ export class SessionManager {
   }
 
   private initialHop(spec: SessionSpec): SessionHop {
+    const origin = spec.origin ?? { type: 'ui' as const };
+    const via = origin.type === 'cli' ? origin.via : origin.type;
     if (spec.kind === 'ssh') {
       return {
+        access: { method: 'ssh', via, host: spec.target.host, port: spec.target.port, username: spec.target.username },
         label: `${spec.target.username}@${spec.target.host}`,
         host: spec.target.host,
         port: spec.target.port,
@@ -1023,6 +1027,7 @@ export class SessionManager {
     }
     if (spec.kind === 'wsl') {
       return {
+        access: { method: 'wsl', via, distribution: spec.distribution },
         label: spec.distribution || 'WSL',
         detectedBy: 'session',
         confidence: 'high',
@@ -1030,6 +1035,7 @@ export class SessionManager {
       };
     }
     return {
+      access: { method: 'local', via },
       label: spec.command,
       detectedBy: 'session',
       confidence: 'high',
@@ -1056,7 +1062,11 @@ export class SessionManager {
           // WSL sessions know their distribution from the spec; everywhere else
           // it comes from what the probe or the login banner read about the host.
           distribution: endpoint.distribution ?? distroName(os.os),
-          chain: [...endpoint.chain],
+          chain: endpoint.chain.map((hop) => ({
+            ...hop,
+            access: hop.access ? { ...hop.access } : undefined,
+            identity: hop.identity ? { ...hop.identity, ips: hop.identity.ips?.slice() } : undefined,
+          })),
         },
         os: { ...os },
         extra: { ...runtime.info.metadata.extra },
@@ -1113,6 +1123,8 @@ export class SessionManager {
     // before a prompt can be considered fresh. Bracketed-paste enable also
     // identifies readline returning to its prompt, including with echo off.
     if (chunk.includes('\n') || chunk.includes('\x1b[?2004h')) runtime.awaitingLineBreak = false;
+    // The banner and the final prompt often arrive in the same network packet.
+    if (LOGIN_SIGNATURE.test(chunk)) runtime.loginSignalAt = nowMs();
     this.trackPrompt(runtime);
     // The prompt on screen may be a password prompt: noticed before anything
     // else reads the output, so a saved answer can be offered while it waits.
@@ -1428,11 +1440,13 @@ export class SessionManager {
     const chain = runtime.info.metadata.endpoint.chain;
     let changed = false;
     let machineChanged = false;
+    let arrivingBanner = '';
 
     for (const signal of signals) {
       if (signal.type === 'push') {
         // Not a hop yet: the line was submitted, the login has not answered.
         runtime.candidate = signal.hop;
+        runtime.bannerText = '';
       } else if (signal.type === 'escalation') {
         // What the machine may want a password for next: `sudo` asks about the
         // account already here, `su` about the one it switches to. Every
@@ -1467,6 +1481,7 @@ export class SessionManager {
         // The shell of the machine that was dialed is painting a title: the
         // candidate is where the user is.
         if (runtime.candidate && this.titleConfirms(runtime, signal)) {
+          arrivingBanner = runtime.bannerText;
           const update = commitHop(chain, runtime.candidate, {
             source: 'osc-title',
             hostname: signal.host,
@@ -1480,6 +1495,9 @@ export class SessionManager {
           runtime.info.metadata.extra['nested.at'] = String(nowMs());
           continue;
         }
+        // An unrelated title is not permission to relabel the parent while a
+        // login is still waiting for confirmation.
+        if (runtime.candidate) continue;
         const update = adoptTitle(chain, signal);
         changed = changed || update.changed;
         // A shell paints its title when it is ready for input, and a login is the
@@ -1500,6 +1518,7 @@ export class SessionManager {
     }
     if (machineChanged) this.forgetHostData(runtime);
     this.recomputeEndpoint(runtime);
+    if (arrivingBanner) this.collectBanner(runtime, arrivingBanner);
     this.emitMetadata(runtime);
     // A nested login means the side channel no longer describes where the user
     // is: ask the shell itself, once, without them noticing.
@@ -1514,6 +1533,12 @@ export class SessionManager {
    */
   private titleConfirms(runtime: Runtime, signal: { host?: string; username?: string }): boolean {
     if (!runtime.candidate || !signal.host) return false;
+    const current = runtime.info.metadata.endpoint.chain.at(-1);
+    const mappedLogin = runtime.loginSignalAt > 0 && nowMs() - runtime.loginSignalAt < LOGIN_SIGNAL_TTL_MS &&
+      !runtime.candidate.sameHost && signal.username &&
+      (!current?.hostname || !namesAgree(current.hostname, signal.host)) &&
+      ['ssh', 'mosh', 'telnet'].includes(runtime.candidate.access?.method ?? '');
+    if (mappedLogin) return true;
     return candidateMatches(runtime.candidate, {
       username: signal.username ?? runtime.candidate.username ?? '',
       hostname: signal.host,
@@ -1558,6 +1583,10 @@ export class SessionManager {
    */
   private forgetHostData(runtime: Runtime): void {
     runtime.info.metadata.os = {};
+    runtime.info.probe.lastAt = undefined;
+    runtime.info.probe.lastError = undefined;
+    runtime.info.probe.channel = undefined;
+    delete runtime.info.metadata.extra['probe.via'];
     runtime.bannerText = '';
     runtime.shellProbeDepth = 0;
     runtime.shellProbeAttempts = 0;
@@ -1577,7 +1606,16 @@ export class SessionManager {
     endpoint.hostname = next.hostname;
     endpoint.port = next.port;
     endpoint.username = next.username;
-    if (endpoint.chain.length > 1) endpoint.source = 'nested';
+    const identity = endpoint.chain.at(-1)?.identity;
+    if (identity) {
+      const { source, observedAt: _observedAt, ...facts } = identity;
+      runtime.info.metadata.os = { ...facts, ips: facts.ips?.slice() };
+      runtime.info.probe.lastAt = facts.probedAt;
+      if (source === 'shell') runtime.info.probe.channel = 'shell';
+    }
+    endpoint.source = endpoint.chain.length > 1 ? 'nested' :
+      identity?.source === 'probe' || identity?.source === 'shell' ? 'probe' :
+      identity?.source === 'osc-title' ? 'osc-title' : 'session';
     if (!runtime.titleLocked) runtime.info.title = next.displayName;
   }
 
@@ -1589,9 +1627,11 @@ export class SessionManager {
    * standing on right now — the moment to write it down is before the chain
    * moves on and that data is dropped.
    */
-  private adoptCurrentAddress(runtime: Runtime): void {
+  private adoptCurrentAddress(runtime: Runtime, source: 'shell' | 'banner'): void {
+    const hop = runtime.info.metadata.endpoint.chain.at(-1);
+    if (hop) recordHostIdentity(hop, runtime.info.metadata.os, source);
     const update = adoptAddress(runtime.info.metadata.endpoint.chain, runtime.info.metadata.os);
-    if (update.changed) this.recomputeEndpoint(runtime);
+    if (update.changed || hop?.identity) this.recomputeEndpoint(runtime);
   }
 
   /**
@@ -1623,10 +1663,24 @@ export class SessionManager {
 
     const firstPrompt = runtime.promptLabel === '';
     runtime.promptLabel = label;
-    // The prompt the tab opened with says nothing the session was not created
-    // with; every later one is the shell renaming where the user stands.
     if (firstPrompt) {
-      this.dropCandidate(runtime);
+      if (runtime.candidate) {
+        this.applyPromptIdentity(runtime, identity.username, identity.hostname);
+      } else {
+        const hop = runtime.info.metadata.endpoint.chain.at(-1);
+        if (hop) {
+          // The first prompt can name the asset behind an SSO gateway. It is
+          // the first observed shell, not proof of an additional nested login.
+          const old = runtime.info.metadata.os;
+          if ((old.hostname && !namesAgree(old.hostname, identity.hostname)) ||
+              (old.user && old.user !== identity.username)) this.forgetHostData(runtime);
+          recordHostIdentity(hop, { hostname: identity.hostname, user: identity.username }, 'prompt');
+          this.recomputeEndpoint(runtime);
+          this.emitMetadata(runtime);
+          if (this.needsShellProbe(runtime)) this.scheduleShellProbe(runtime);
+        }
+      }
+      runtime.loginSignalAt = 0;
       // The chain has nothing to follow: a local tab's own prompt names no
       // account, so the first `user@host` prompt painted in one is the login
       // that was just typed, and a session that opened on a machine has told the
@@ -1655,6 +1709,7 @@ export class SessionManager {
   private applyPromptIdentity(runtime: Runtime, username: string, hostname: string): void {
     if (!this.options.getSettings().probe.nestedDetection) return;
     const loggedIn = runtime.loginSignalAt > 0 && nowMs() - runtime.loginSignalAt < LOGIN_SIGNAL_TTL_MS;
+    const arrivingBanner = runtime.candidate ? runtime.bannerText : '';
     const update = adoptPrompt(
       runtime.info.metadata.endpoint.chain,
       { username, hostname, at: nowMs(), ttlMs: LOGIN_SIGNAL_TTL_MS },
@@ -1669,6 +1724,7 @@ export class SessionManager {
       runtime.info.metadata.extra['nested.at'] = String(nowMs());
     }
     this.recomputeEndpoint(runtime);
+    if (update.move === 'entered' && arrivingBanner) this.collectBanner(runtime, arrivingBanner);
     // A login that just landed is the one moment a typed password can be known
     // to be the right one: this is where keeping it gets asked.
     runtime.credential.onLanded();
@@ -1687,16 +1743,19 @@ export class SessionManager {
   private collectBanner(runtime: Runtime, chunk: string): void {
     runtime.bannerText = `${runtime.bannerText}${chunk}`.slice(-8000);
     if (runtime.promptLabel && LOGIN_SIGNATURE.test(chunk)) runtime.loginSignalAt = nowMs();
+    // Until the login lands, its MOTD belongs to the candidate, not the parent.
+    if (runtime.candidate) return;
     if (!BANNER_HINT.test(chunk)) return;
-    if (runtime.info.metadata.endpoint.chain.length <= 1) return;
 
     const facts = parseLoginBanner(runtime.bannerText);
     const known = Object.keys(facts.os).length > 0 || Object.keys(facts.extra).length > 0;
     if (!known) return;
 
-    runtime.info.metadata.os = { ...runtime.info.metadata.os, ...facts.os, probedAt: nowMs() };
+    const hop = runtime.info.metadata.endpoint.chain.at(-1);
+    if (!hop || !recordHostIdentity(hop, facts.os, 'banner')) return;
+    runtime.info.metadata.os = { ...runtime.info.metadata.os, ...facts.os };
     runtime.info.metadata.extra = { ...runtime.info.metadata.extra, ...facts.extra };
-    this.adoptCurrentAddress(runtime);
+    this.adoptCurrentAddress(runtime, 'banner');
     if (runtime.info.metadata.extra['probe.via'] !== 'shell') {
       runtime.info.metadata.extra['probe.via'] = 'banner';
     }
@@ -1714,7 +1773,7 @@ export class SessionManager {
    */
   private scheduleShellProbe(runtime: Runtime, delayMs = SHELL_PROBE_DELAY_MS): void {
     const depth = runtime.info.metadata.endpoint.chain.length;
-    if (runtime.closed || depth <= 1) return;
+    if (runtime.closed || (depth <= 1 && !this.needsShellProbe(runtime))) return;
     if (runtime.shellProbeDepth >= depth) return;
     if (runtime.shellProbeTimer) {
       // A timer armed for an older hop wakes up, notices the chain moved on and
@@ -1744,7 +1803,9 @@ export class SessionManager {
       return;
     }
 
+    const hop = runtime.info.metadata.endpoint.chain.at(-1);
     const result = await this.execViaShell(runtime.info.id, posixProbeScript(), 8000);
+    if (runtime.closed || runtime.info.metadata.endpoint.chain.at(-1) !== hop || runtime.candidate) return;
     const info = result.timedOut || !result.stdout ? {} : parseProbeOutput(result.stdout);
     if (!probeLooksValid(info)) {
       // Busy shell, no prompt to speak of, no answer in time: the banner already
@@ -1756,8 +1817,8 @@ export class SessionManager {
     runtime.shellProbeDepth = depth;
     runtime.shellProbeAttempts = 0;
     runtime.info.metadata.os = { ...info };
-    this.adoptCurrentAddress(runtime);
     runtime.info.metadata.extra['probe.via'] = 'shell';
+    this.adoptCurrentAddress(runtime, 'shell');
     runtime.info.probe.channel = 'shell';
     runtime.info.probe.lastAt = info.probedAt;
     runtime.info.probe.lastError = undefined;
@@ -1801,7 +1862,7 @@ export class SessionManager {
   private async runProbe(runtime: Runtime): Promise<void> {
     if (runtime.probeBusy || runtime.closed || !runtime.info.probe.enabled) return;
     if (!runtime.backend) return;
-    if (runtime.info.metadata.endpoint.chain.length > 1) {
+    if (this.needsShellProbe(runtime)) {
       // The side channel still points at the outer host. Answering from it would
       // label the machine the user is on with another machine's data, so the
       // shell is asked instead — but only until it has answered once, because a
@@ -1811,6 +1872,8 @@ export class SessionManager {
       return;
     }
     runtime.probeBusy = true;
+    const hop = runtime.info.metadata.endpoint.chain.at(-1);
+    const observedAt = hop?.identity?.observedAt;
     try {
       const attempts = this.probeAttempts(runtime);
       let info = {};
@@ -1821,8 +1884,20 @@ export class SessionManager {
           shell === 'posix' ? posixProbeScript() : windowsProbeScript(),
           { shell, timeoutMs: 15_000 },
         );
+        if (runtime.closed || runtime.info.metadata.endpoint.chain.at(-1) !== hop || runtime.candidate ||
+            hop?.identity?.observedAt !== observedAt) return;
         const parsed = parseProbeOutput(result.stdout);
         if (probeLooksValid(parsed)) {
+          // Exec channels can terminate at the gateway while the PTY is on an
+          // asset. Never let that answer overwrite an identity seen in the PTY.
+          if (hop?.identity && (
+            (hop.identity.hostname && parsed.hostname && !namesAgree(hop.identity.hostname, parsed.hostname)) ||
+            (hop.identity.user && parsed.user && hop.identity.user !== parsed.user)
+          )) {
+            runtime.info.metadata.extra['probe.sideChannelMismatch'] = 'true';
+            this.scheduleShellProbe(runtime, 500);
+            return;
+          }
           info = parsed;
           runtime.info.probe.channel = runtime.info.kind === 'ssh' ? 'exec-channel' : 'child';
           error = undefined;
@@ -1885,10 +1960,8 @@ export class SessionManager {
   /**
    * Names the first hop with what the probe learned.
    *
-   * A local or WSL hop is only labelled by its shell, so `user@hostname` is an
-   * improvement. An SSH hop is labelled by the address it dialed, and the probe
-   * cannot improve that — but the name the machine calls itself is new
-   * information, and it belongs next to the address, not instead of it.
+   * The observed host names the session, including SSH sessions whose ingress
+   * is an SSO gateway. The dialed tuple is retained separately in `access`.
    */
   private updateEndpointFromProbe(runtime: Runtime): void {
     const { os } = runtime.info.metadata;
@@ -1896,17 +1969,21 @@ export class SessionManager {
     const base = chain[0];
     if (!base || chain.length > 1) return;
     if (!os.hostname && !os.user) return;
-    base.hostname ??= os.hostname;
-    if (runtime.info.kind !== 'ssh') {
-      const label =
-        os.user && os.hostname ? `${os.user}@${os.hostname}` : os.hostname ?? os.user ?? base.label;
-      if (base.label !== label) {
-        base.label = label;
-        base.detectedBy = 'probe';
-      }
-      base.username = os.user ?? base.username;
-    }
+    recordHostIdentity(base, os, 'probe');
+    adoptAddress(chain, os);
+    base.detectedBy = 'probe';
     this.recomputeEndpoint(runtime);
+  }
+
+  /** External SSH launchers and mapped accounts may expose a gateway exec channel. */
+  private needsShellProbe(runtime: Runtime): boolean {
+    const chain = runtime.info.metadata.endpoint.chain;
+    if (chain.length > 1) return true;
+    const hop = chain[0];
+    if (runtime.info.kind !== 'ssh' || !runtime.info.probe.enabled || !hop) return false;
+    return runtime.info.metadata.extra['probe.sideChannelMismatch'] === 'true' ||
+      (hop.access?.via !== 'ui' && hop.access?.via !== undefined) ||
+      (!!hop.identity?.user && !!hop.access?.username && hop.identity.user !== hop.access.username);
   }
 
   private flushInitialCommand(runtime: Runtime): void {

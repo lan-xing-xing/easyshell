@@ -95,7 +95,26 @@ export type ConnectionTestResult = { ok: true } | { ok: false; error: string };
  * session was opened on; later hops are detected nested logins (`ssh inner-host`
  * typed inside the session).
  */
+export interface SessionAccess {
+  method: 'local' | 'wsl' | 'ssh' | 'mosh' | 'telnet' | 'su' | 'sudo' | 'unknown';
+  /** Allowlisted launch mechanism, never the raw command/URL or credentials. */
+  via: 'ui' | 'api' | 'newtab' | 'xshell' | 'url' | 'native' | 'command' | 'observed';
+  host?: string;
+  port?: number;
+  username?: string;
+  distribution?: string;
+}
+
+export interface SessionHostIdentity extends OsInfo {
+  source: 'prompt' | 'osc-title' | 'banner' | 'probe' | 'shell';
+  observedAt: number;
+}
+
 export interface SessionHop {
+  /** Original ingress, retained even when a gateway maps to another user/host. */
+  access?: SessionAccess;
+  /** Facts reported by this hop, retained after the user moves to another hop. */
+  identity?: SessionHostIdentity;
   label: string;
   /**
    * The address this hop is reached at (`198.18.0.5`, or the name typed into

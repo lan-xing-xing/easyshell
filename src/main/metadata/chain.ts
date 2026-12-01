@@ -17,7 +17,7 @@
  *     answered or a `Ctrl-C` leaves no trace of a place nobody stood on.
  */
 
-import type { SessionHop } from '../../shared/types';
+import type { OsInfo, SessionHop, SessionHostIdentity } from '../../shared/types';
 import { SSH_DEFAULT_PORT } from './nested';
 
 export interface ChainChange {
@@ -36,6 +36,35 @@ function topOf(chain: SessionHop[]): SessionHop | undefined {
   return chain[chain.length - 1];
 }
 
+/** Actual shell identity is independent of the address/account used to get in. */
+export function recordHostIdentity(
+  hop: SessionHop,
+  facts: Partial<OsInfo>,
+  source: SessionHostIdentity['source'],
+  at = Date.now(),
+): boolean {
+  if (!Object.values(facts).some((value) => value !== undefined)) return false;
+  const previous = hop.identity;
+  // Side-channel and banner observations cannot relabel an already observed shell.
+  if (previous?.hostname && facts.hostname && !namesAgree(previous.hostname, facts.hostname) &&
+      source !== 'prompt' && source !== 'shell' && !(source === 'osc-title' && previous.source === 'probe')) return false;
+  const changedMachine = previous?.hostname && facts.hostname && !namesAgree(previous.hostname, facts.hostname);
+  const clean = Object.fromEntries(Object.entries(facts).filter(([, value]) => value !== undefined));
+  hop.identity = {
+    ...(changedMachine ? {} : previous), ...clean,
+    ips: facts.ips ? usableAddresses(facts.ips) : changedMachine ? undefined : previous?.ips,
+    source: !changedMachine && (previous?.source === 'shell' || previous?.source === 'probe') &&
+      (source === 'prompt' || source === 'osc-title' || source === 'banner') ? previous.source : source,
+    observedAt: at,
+  };
+  if (facts.hostname) hop.hostname = facts.hostname;
+  if (facts.user) hop.username = facts.user;
+  const name = hop.identity.hostname;
+  const user = hop.identity.user;
+  if (name) hop.label = user ? `${user}@${name}` : name;
+  return true;
+}
+
 /**
  * Pushes the hop a typed command created.
  *
@@ -48,6 +77,9 @@ export function pushHop(chain: SessionHop[], hop: SessionHop): ChainChange {
     hop.host ??= parent.host;
     hop.hostname ??= parent.hostname;
     hop.port ??= parent.port;
+    if (parent.identity) {
+      hop.identity = { ...parent.identity, ...hop.identity, user: hop.username, ips: parent.identity.ips?.slice() };
+    }
   }
   chain.push(hop);
   return { changed: true, machineChanged: hop.sameHost !== true };
@@ -66,9 +98,10 @@ export function adoptTitle(
   signal: { host?: string; username?: string; label: string },
 ): ChainChange {
   const current = topOf(chain);
-  if (chain.length <= 1 || !current || !signal.label) return UNCHANGED;
+  if (!current || !signal.label || !signal.host) return UNCHANGED;
   if (current.detectedBy === 'osc-title' && current.label === signal.label) return UNCHANGED;
 
+  if (!recordHostIdentity(current, { hostname: signal.host, user: signal.username }, 'osc-title')) return UNCHANGED;
   current.label = signal.label;
   if (signal.host) {
     current.hostname = signal.host;
@@ -122,7 +155,7 @@ export function commitHop(
   const host = candidate.host ?? (sameHost ? parent?.host : undefined) ?? evidence.hostname;
   const port = candidate.port ?? (sameHost ? parent?.port : undefined) ?? SSH_DEFAULT_PORT;
   const name = hostname ?? host;
-  return pushHop(chain, {
+  const hop: SessionHop = {
     ...candidate,
     label: username && name ? `${username}@${name}` : candidate.label,
     username,
@@ -132,7 +165,9 @@ export function commitHop(
     sameHost: candidate.sameHost,
     detectedBy: evidence.source === 'osc-title' ? 'osc-title' : 'prompt',
     confidence: evidence.source === 'prompt' ? 'high' : 'medium',
-  });
+  };
+  recordHostIdentity(hop, { hostname, user: username }, evidence.source, candidate.at);
+  return pushHop(chain, hop);
 }
 
 /** What a prompt on screen says about the chain. */
@@ -196,7 +231,12 @@ export function adoptPrompt(
   const sameAccount = current.username === undefined || identity.username === current.username;
 
   if (context.candidate) {
-    if (!candidateMatches(context.candidate, identity)) return NOTHING_HAPPENED;
+    // A gateway may authenticate a temporary account then land as another user.
+    // Require a login banner and a new machine; user-switch failures stay strict.
+    const mappedLogin = context.loggedIn && !context.candidate.sameHost &&
+      (!machineName || !namesAgree(machineName, identity.hostname)) &&
+      ['ssh', 'mosh', 'telnet'].includes(context.candidate.access?.method ?? '');
+    if (!candidateMatches(context.candidate, identity) && !mappedLogin) return NOTHING_HAPPENED;
     const update = commitHop(chain, context.candidate, {
       source: 'prompt',
       hostname: identity.hostname,
@@ -206,14 +246,24 @@ export function adoptPrompt(
   }
 
   if (!sameMachine) {
+    // A prompt can be the only logout signal. Match an observed ancestor
+    // before treating a new hostname as a forward move.
+    for (let index = chain.length - 2; index >= 0; index -= 1) {
+      const ancestor = chain[index];
+      if (ancestor?.hostname && hopIs(ancestor, identity)) {
+        chain.length = index + 1;
+        return { changed: true, machineChanged: true, move: 'back' };
+      }
+    }
     // A machine the chain does not know is only believed after a login banner.
     if (!context.loggedIn) return NO_MOVE;
     chain.push({
+      access: { method: 'unknown', via: 'observed' },
+      identity: { hostname: identity.hostname, user: identity.username, source: 'prompt', observedAt: identity.at },
       label,
       host: identity.hostname,
       hostname: identity.hostname,
       username: identity.username,
-      port: SSH_DEFAULT_PORT,
       detectedBy: 'prompt',
       confidence: 'medium',
       at: identity.at,
@@ -243,6 +293,8 @@ export function adoptPrompt(
     }
 
     chain.push({
+      access: { method: 'unknown', via: 'observed', username: identity.username },
+      identity: { ...current.identity, hostname: identity.hostname, user: identity.username, source: 'prompt', observedAt: identity.at },
       label,
       host: current.host,
       hostname: identity.hostname,
@@ -258,7 +310,8 @@ export function adoptPrompt(
     return { changed: true, machineChanged: false, move: 'switched' };
   }
 
-  if (current.label === label) return NO_MOVE;
+  if (current.label === label && current.identity?.user === identity.username) return NO_MOVE;
+  recordHostIdentity(current, { hostname: identity.hostname, user: identity.username }, 'prompt', identity.at);
   current.label = label;
   current.hostname = identity.hostname;
   current.port ??= SSH_DEFAULT_PORT;
@@ -307,6 +360,9 @@ function usableAddresses(ips: string[] | undefined): string[] {
  * the fully qualified one on the other (`node-01` / `node-01.example.com`).
  */
 export function namesAgree(a: string, b: string): boolean {
+  a = a.toLowerCase();
+  b = b.toLowerCase();
+  if (isAddress(a) || isAddress(b)) return a === b;
   return a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`);
 }
 
