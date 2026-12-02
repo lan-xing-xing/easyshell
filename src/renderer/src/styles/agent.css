@@ -138,12 +138,6 @@
   transform: rotate(180deg);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .agent-new svg:last-child {
-    transition: none;
-  }
-}
-
 /* The options: the app's floating surface, hung from the right edge of the
    button so it never runs off the sheet. */
 .agent-new-menu {
@@ -616,14 +610,6 @@
   }
 }
 
-/* Reduced motion keeps the shape and drops the pulse. */
-@media (prefers-reduced-motion: reduce) {
-  .agent-skeleton-line {
-    animation: none;
-    opacity: 0.55;
-  }
-}
-
 /*
  * Markdown in the transcript.
  *
@@ -932,24 +918,49 @@
 }
 
 /*
- * A running call is the one thing in the panel still moving. Slow enough to read
- * as an indicator rather than an alarm, and gone when the reader asked for less
- * motion: the accent colour still says a call is live.
+ * The mark that ends a call arrives instead of appearing: 180ms, once, from
+ * just under full size. This is the only motion a finished state gets - a call
+ * that is done is done, and a check that keeps moving is a check nobody trusts.
  */
-.agent-call-spin {
-  transform-origin: center;
-  animation: agent-call-spin 1.1s linear infinite;
+.agent-call-status[data-status='completed'] svg,
+.agent-call-status[data-status='failed'] svg,
+.agent-call-status[data-status='blocked'] svg {
+  animation: agent-call-mark-in var(--dur-in) var(--ease-out);
 }
 
-@keyframes agent-call-spin {
-  to {
-    transform: rotate(360deg);
+@keyframes agent-call-mark-in {
+  from {
+    opacity: 0;
+    transform: scale(0.88);
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .agent-call-spin {
-    animation: none;
+/* Start a third of a cycle apart so the highlight travels across the dots. */
+.agent-call-dots {
+  --agent-call-dot-stagger: 400ms;
+  --agent-call-dot-cycle: calc(var(--agent-call-dot-stagger) * 3);
+}
+
+.agent-call-dots circle {
+  animation: agent-call-dot-pulse var(--agent-call-dot-cycle) ease-in-out infinite;
+}
+
+.agent-call-dots circle:nth-child(2) {
+  animation-delay: calc(var(--agent-call-dot-stagger) * -2);
+}
+
+.agent-call-dots circle:nth-child(3) {
+  animation-delay: calc(var(--agent-call-dot-stagger) * -1);
+}
+
+@keyframes agent-call-dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  33.333%,
+  66.667% {
+    opacity: .35;
   }
 }
 
@@ -1105,14 +1116,6 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .agent-jump,
-  .agent-jump[data-visible='true'],
-  .agent-jump:active {
-    transform: none;
-  }
-}
-
 /* -------------------------------------------------------------- approval */
 
 /*
@@ -1178,14 +1181,6 @@
   .agent-approvals {
     opacity: 0;
     transform: translateY(var(--enter-shift)) scale(var(--enter-scale));
-  }
-}
-
-/* Reduced motion keeps the fade and drops the movement. */
-@media (prefers-reduced-motion: reduce) {
-  .agent-approvals {
-    --enter-shift: 0px;
-    --enter-scale: 1;
   }
 }
 
@@ -1712,13 +1707,6 @@
 }
 
 
-@media (prefers-reduced-motion: reduce) {
-  .agent-pick-caret,
-  .agent-send {
-    transition: none;
-  }
-}
-
 
 /* ------------------------------------------------- empty state: no agent yet */
 
@@ -1766,27 +1754,4 @@
 
 .agent-setup-save {
   margin-top: 4px;
-}
-@media (prefers-reduced-motion: reduce) {
-  /* Drop the movement, keep the fade: the card still reads as new. */
-  .agent-approval {
-    transition: opacity 180ms var(--ease-out);
-  }
-
-  @starting-style {
-    .agent-approval {
-      transform: none;
-    }
-  }
-
-  /*
-   * The caret stays, its blink does not: a bar that holds still still says the
-   * answer is arriving, without a pulse in the corner of the eye. The status
-   * dot of a running task goes quiet the same way.
-   */
-  .agent-msg[data-streaming] .agent-markdown ::after,
-  .agent-dot[data-status='starting'],
-  .agent-dot[data-status='running'] {
-    animation: none;
-  }
 }

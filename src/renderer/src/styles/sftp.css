@@ -345,17 +345,12 @@
 }
 
 .sftp-transfer-fill[data-indeterminate='true'] {
-  animation: sftp-progress 1.5s var(--ease-in-out) infinite;
+  animation: sftp-progress 1s ease-in-out infinite alternate;
 }
 @keyframes sftp-progress {
-  from { transform: translateX(-100%) scaleX(.35); }
-  to { transform: translateX(100%) scaleX(.35); }
+  from { transform: scaleX(.35); }
+  to { transform: translateX(65%) scaleX(.35); }
 }
-@media (prefers-reduced-motion: reduce) {
-  .sftp-transfer-fill { transition: none; }
-  .sftp-transfer-fill[data-indeterminate='true'] { animation: loading-pulse 2s linear infinite; }
-}
-
 .sftp-transfer[data-done='true'] .sftp-transfer-fill {
   background: var(--text-faint);
 }

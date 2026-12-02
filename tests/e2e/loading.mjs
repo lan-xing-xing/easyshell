@@ -10,8 +10,11 @@ let browser;
 try {
   await server.listen();
   browser = await chromium.launch({ channel: process.env.EASYSHELL_E2E_BROWSER_CHANNEL });
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
   page.setDefaultTimeout(8000);
+  await page.addInitScript(() => {
+    localStorage.setItem('easyshell.appearance', JSON.stringify({ theme: 'system', colorScheme: 'easyshell', motion: 'reduced' }));
+  });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.route('**/src/main.tsx', (route) => route.fulfill({
@@ -22,6 +25,10 @@ try {
       window.baseBridge = bridge;
       const state = window.loadingTest = { held: { bootstrap: true }, pending: {}, fail: {}, empty: false };
       window.easyshell = { ...bridge };
+      window.easyshell.onAgentEvent = (listener) => {
+        window.emitTestAgentEvent = listener;
+        return bridge.onAgentEvent(listener);
+      };
       for (const method of ['bootstrap', 'sftpOrigin', 'sftpList', 'attachSession', 'listPlugins', 'detectAgentClis', 'getAgentTranscript', 'resumeAgentTask', 'createSession', 'probeSession']) {
         window.easyshell[method] = async (...args) => {
           if (state.held[method]) await new Promise((resolve) => (state.pending[method] ??= []).push(resolve));
@@ -42,9 +49,24 @@ try {
   const hold = (method) => page.evaluate((method) => { window.loadingTest.held[method] = true; }, method);
   const release = (method) => page.evaluate((method) => window.releaseLoad(method), method);
   const pending = (method) => page.waitForFunction((method) => window.loadingTest.pending[method]?.length > 0, method);
-  const paint = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const checkLoadingRing = async (selector) => {
+    const ring = page.locator(selector);
+    await ring.waitFor();
+    const angles = await ring.evaluate(async (node) => {
+      const transforms = new Set();
+      for (let index = 0; index < 12; index++) {
+        await new Promise(requestAnimationFrame);
+        const { transform } = getComputedStyle(node);
+        if (transform !== 'none') transforms.add(transform);
+      }
+      return transforms.size;
+    });
+    assert.ok(angles >= 8, `${selector} had only ${angles} distinct rotation angles over 12 frames`);
+  };
   await page.goto(server.resolvedUrls.local[0]);
   await page.locator('.startup-screen').waitFor();
+  assert.equal(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches), true);
+  await checkLoadingRing('.startup-screen .loading-spinner');
   assert.equal(await page.locator('.welcome, .app-shell').count(), 0);
   await pending('bootstrap');
   await page.evaluate(() => { window.loadingTest.fail.bootstrap = true; });
@@ -73,6 +95,14 @@ try {
   await page.waitForFunction(() => Number(getComputedStyle(document.querySelector('.sftp-list .loading-skeleton-content')).opacity) > .95);
   await mkdir('out/loading-checks', { recursive: true });
   await page.screenshot({ path: 'out/loading-checks/files-loading.png' });
+  for (const reducedMotion of ['no-preference', 'reduce']) {
+    await page.emulateMedia({ reducedMotion });
+    await Promise.all([
+      checkLoadingRing('.sftp-foot button .loading-spinner'),
+      checkLoadingRing('.sftp-foot-status .loading-spinner'),
+    ]);
+  }
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
   await release('sftpList');
   await page.locator('.sftp-row').first().waitFor();
   const names = await page.locator('.sftp-row-name').allTextContents();
@@ -127,6 +157,8 @@ try {
 
   await page.keyboard.press('Control+,');
   await page.locator('.settings-page').waitFor();
+  await page.locator('#set-theme').waitFor();
+  assert.equal(await page.locator('#set-motion').count(), 0);
   await hold('listPlugins');
   await page.locator('.settings-nav-item').nth(4).click();
   await pending('listPlugins');
@@ -170,6 +202,41 @@ try {
   await page.locator('.agent-scroll .agent-note').waitFor();
   console.log('[PASS] unread AI transcript has a skeleton and failure offers retry, not empty conversation');
 
+  const task = await page.evaluate(async () => (await window.baseBridge.listAgentTasks())[0]);
+  await page.evaluate((task) => {
+    window.emitTestAgentEvent({ type: 'agent-task', task: { ...task, status: 'running' } });
+  }, task);
+  const toolCall = {
+    id: 'queued-tool', taskId: task.id, title: 'Queued tool', kind: 'read',
+    status: 'pending', risk: 'unknown', startedAt: Date.now(),
+  };
+  const emitToolCall = (call) => page.evaluate((toolCall) => {
+    window.emitTestAgentEvent({ type: 'agent-tool-call', toolCall });
+  }, call);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await emitToolCall(toolCall);
+  const dots = page.locator('.agent-call-status[data-status="pending"] .agent-call-dots');
+  const secondDot = await dots.locator('circle').nth(1).elementHandle();
+  await emitToolCall({ ...toolCall, title: 'Updated queued tool' });
+  await page.getByText('Updated queued tool', { exact: true }).waitFor();
+  assert.ok(await secondDot.evaluate((node) => node.isConnected), 'Tool updates must keep the animated SVG children');
+
+  for (const reducedMotion of ['no-preference', 'reduce']) {
+    await page.emulateMedia({ reducedMotion });
+    await checkLoadingRing('.agent-conv-meta .loading-spinner');
+    for (const index of [0, 1, 2]) {
+      await page.waitForFunction((index) => {
+        const dots = document.querySelectorAll('.agent-call-dots circle');
+        const opacity = [...dots].map((node) => Number(getComputedStyle(node).opacity));
+        return opacity.length === 3 && opacity.every((value, i) => i === index || opacity[index] - value > .15);
+      }, index);
+    }
+  }
+  await emitToolCall({ ...toolCall, status: 'completed' });
+  await page.locator('.agent-call-status[data-status="completed"] svg').waitFor();
+  assert.equal(await dots.count(), 0);
+  console.log('[PASS] conversation dots survive live updates, animate in reduced motion, and leave when the tool completes');
+
   await page.evaluate(async () => {
     for (const session of await window.baseBridge.listSessions()) await window.baseBridge.closeSession(session.id);
   });
@@ -179,13 +246,38 @@ try {
   await pending('createSession');
   assert.equal(await page.locator('.welcome, #side-panel-sftp .info-empty-card').count(), 0);
   await page.locator('#side-panel-sftp .loading-skeleton').waitFor();
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await paint();
-  assert.equal(await page.locator('.loading-block').first().evaluate((node) => getComputedStyle(node).animationName), 'none');
-  assert.ok(!(await page.locator('.loading-spinner').first().evaluate((node) => getComputedStyle(node).animationName)).includes('loading-spin'));
+  assert.equal(await page.locator('.loading-block').first().evaluate((node) => getComputedStyle(node).animationName), 'loading-pulse');
+  await checkLoadingRing('.terminal-loading .loading-spinner');
   await release('createSession');
   await page.locator('.terminal-slot').waitFor();
-  console.log('[PASS] session creation suppresses welcome/no-session pages; reduced motion removes rotation');
+  await hold('createSession');
+  await page.locator('[data-testid="new-tab"]').click();
+  await pending('createSession');
+  await checkLoadingRing('.terminal-opening .loading-spinner');
+  await release('createSession');
+  await page.locator('.terminal-opening').waitFor({ state: 'detached' });
+  console.log('[PASS] loading rings rotate and skeletons pulse with reduced motion enabled in the OS');
+
+  await page.evaluate(() => {
+    document.addEventListener('transitionrun', (event) => {
+      if (event.propertyName === 'opacity' && event.target.matches('.popover-new[data-shown="false"]')) {
+        window.menuExitStarted = true;
+      }
+    });
+  });
+  for (const reducedMotion of ['reduce', 'no-preference']) {
+    await page.emulateMedia({ reducedMotion });
+    await page.evaluate(() => { window.menuExitStarted = false; });
+    await page.locator('[data-testid="new-tab-menu"]').click();
+    await page.waitForFunction(() => {
+      const menu = document.querySelector('.popover-new[data-shown="true"]');
+      return menu && getComputedStyle(menu).opacity === '1';
+    });
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => window.menuExitStarted);
+    await page.locator('.popover-new').waitFor({ state: 'detached' });
+  }
+  console.log('[PASS] menus fade out before unmounting in both motion modes');
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();

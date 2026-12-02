@@ -286,16 +286,6 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .forward-record {
-    transition: opacity var(--dur-in) ease;
-
-    @starting-style {
-      transform: none;
-    }
-  }
-}
-
 .secret-note {
   margin-top: -6px;
   color: var(--text-faint);

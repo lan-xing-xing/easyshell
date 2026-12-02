@@ -72,6 +72,16 @@
   transform: none;
 }
 
+@starting-style {
+  .info-panel[data-shown='true'],
+  .side-tabs[data-shown='true'] {
+    opacity: 0;
+  }
+
+  .info-panel[data-shown='true'] { transform: translateX(14px); }
+  .side-tabs[data-shown='true'] { transform: translateX(8px); }
+}
+
 /*
  * One square per tab, the same 30px pill as before, now carrying an icon: the
  * name lives in the tooltip, so the row stops being a slice of the header and

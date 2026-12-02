@@ -1,6 +1,6 @@
 import { useT } from '../i18n';
 
-/** Reserve space immediately; CSS delays motion so fast requests never flash. */
+/** Shared activity ring with a fixed footprint. */
 export function Spinner() {
   return <span className="loading-spinner" aria-hidden="true" />;
 }

@@ -218,13 +218,3 @@
   flex: none;
   gap: 6px;
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .credential-bar {
-    transition: opacity var(--dur-in) ease;
-
-    @starting-style {
-      transform: translate(-50%, 0);
-    }
-  }
-}
