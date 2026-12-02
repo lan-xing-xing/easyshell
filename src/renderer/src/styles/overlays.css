@@ -29,7 +29,15 @@
 }
 
 .popover[data-shown='false'] {
+  pointer-events: none;
   transition-duration: var(--dur-out);
+}
+
+@starting-style {
+  .popover[data-shown='true'] {
+    opacity: 0;
+    transform: scale(0.96);
+  }
 }
 
 /* Submenu that grows to the right of the item that opened it. Long lists scroll
@@ -275,6 +283,17 @@
   transition-duration: var(--dur-out);
 }
 
+@starting-style {
+  .scrim[data-shown='true'],
+  .modal[data-shown='true'] {
+    opacity: 0;
+  }
+
+  .modal[data-shown='true'] {
+    transform: scale(0.98);
+  }
+}
+
 .modal-header {
   display: flex;
   align-items: center;
@@ -418,6 +437,13 @@
   transition-duration: var(--dur-out);
 }
 
+@starting-style {
+  .toast[data-shown='true'] {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.99);
+  }
+}
+
 .toast-icon {
   /* The glyph rides inside the first line's text box instead of taking a column
      of its own. `-2px` drops it off the baseline so its centre sits on the cap
@@ -499,6 +525,17 @@
 .tooltip[data-shown='true'] {
   opacity: 1;
   transform: none;
+}
+
+.tooltip[data-shown='false'] {
+  transition-duration: 80ms;
+}
+
+@starting-style {
+  .tooltip[data-shown='true'] {
+    opacity: 0;
+    transform: scale(0.97);
+  }
 }
 
 /*

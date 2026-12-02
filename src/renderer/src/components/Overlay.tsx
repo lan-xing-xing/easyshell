@@ -145,10 +145,16 @@ export function Popover({
   role = 'menu',
   children,
 }: PopoverProps) {
-  const { mounted, shown } = usePresence(open, 110);
+  const { mounted, shown } = usePresence(open, 135);
   const ref = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const focused = useRef(false);
+  const lastContent = useRef<{ anchor: PopoverAnchor; children: ReactNode } | null>(null);
+
+  useLayoutEffect(() => {
+    if (open && anchor) lastContent.current = { anchor, children };
+    else if (!mounted) lastContent.current = null;
+  }, [open, mounted, anchor, children]);
 
   useLayoutEffect(() => {
     if (!mounted || !anchor) return;
@@ -189,7 +195,7 @@ export function Popover({
   // dropdown with the pointer already on the trigger should land on "what is
   // this set to", not on the top of the list.
   useEffect(() => {
-    if (!shown) {
+    if (!open || !shown) {
       focused.current = false;
       return;
     }
@@ -202,7 +208,7 @@ export function Popover({
     if (!target) return;
     target.focus();
     focused.current = true;
-  }, [shown, pos, role]);
+  }, [open, shown, pos, role]);
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (!ref.current) return;
@@ -220,7 +226,8 @@ export function Popover({
     }
   };
 
-  if (!mounted || !anchor) return null;
+  const content = open && anchor ? { anchor, children } : lastContent.current;
+  if (!mounted || !content) return null;
 
   return createPortal(
     <div
@@ -228,16 +235,17 @@ export function Popover({
       className={`popover ${className ?? ''}`}
       role={role}
       aria-label={label}
-      data-shown={shown ? 'true' : 'false'}
+      data-shown={open && shown ? 'true' : 'false'}
+      inert={!open}
       style={{
-        left: pos?.left ?? anchor.x,
-        top: pos?.top ?? anchor.y,
-        transformOrigin: anchor.origin,
+        left: pos?.left ?? content.anchor.x,
+        top: pos?.top ?? content.anchor.y,
+        transformOrigin: content.anchor.origin,
         visibility: pos ? 'visible' : 'hidden',
       }}
       onKeyDown={onKeyDown}
     >
-      {children}
+      {content.children}
     </div>,
     document.body,
   );
