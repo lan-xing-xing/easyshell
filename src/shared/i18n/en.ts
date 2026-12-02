@@ -291,6 +291,7 @@ export const en = {
   'notice.cliSessions': 'Opened {count} session(s) from the command line',
   'notice.settingsSaved': 'Settings saved',
   'notice.probeRefreshed': 'Session info refreshed',
+  'notice.probeRefreshFailed': 'Could not refresh session info ({message})',
 
   'error.connect': 'Could not connect: {message}',
   'error.spawn': 'Could not start the shell: {message}',
@@ -529,6 +530,9 @@ export const en = {
   'agent.gate.noTerminal': 'No live terminal to run it in',
   'agent.gate.noCommand': 'The command line is empty',
   'agent.gate.readOnly': 'Read-only mode blocks this command',
+  'agent.gate.readOnlyUpload': 'Read-only mode blocks file uploads',
+  'agent.gate.uploadTitle': 'Upload file via SFTP',
+  'agent.gate.deniedUpload': 'You denied this upload',
   'agent.gate.denied': 'You denied this command',
 
   'agent.tool.pending': 'Queued',

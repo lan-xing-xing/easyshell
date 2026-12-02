@@ -291,6 +291,7 @@ export const zh = {
   'notice.cliSessions': '已从命令行打开 {count} 个会话',
   'notice.settingsSaved': '设置已保存',
   'notice.probeRefreshed': '会话信息已刷新',
+  'notice.probeRefreshFailed': '会话信息刷新失败（{message}）',
 
   'error.connect': '连接失败：{message}',
   'error.spawn': '无法启动终端：{message}',
@@ -528,6 +529,9 @@ export const zh = {
   'agent.gate.noTerminal': '没有可用的终端',
   'agent.gate.noCommand': '这条命令是空的',
   'agent.gate.readOnly': '只读模式会拦下这条命令',
+  'agent.gate.readOnlyUpload': '只读模式下无法上传文件',
+  'agent.gate.uploadTitle': '通过 SFTP 上传文件',
+  'agent.gate.deniedUpload': '你拒绝了这次上传',
   'agent.gate.denied': '你拒绝了这条命令',
 
   'agent.tool.pending': '排队中',
