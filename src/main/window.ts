@@ -90,6 +90,15 @@ export function createWindow(settings: Settings, isDev: boolean): BrowserWindow 
       nodeIntegration: false,
       sandbox: false,
       spellcheck: false,
+      /*
+       * Chromium stops animating and throttles timers for a window it believes
+       * is hidden or fully covered. In a terminal that is not a cosmetic loss:
+       * every "working" mark in the app is a CSS animation, so a covered window
+       * freezes on the frame it had - the ring stops turning, the queued dots
+       * stop counting - and a screenshot taken while another window is on top
+       * shows a UI that looks stuck. Keep this window live regardless.
+       */
+      backgroundThrottling: false,
     },
   });
 
