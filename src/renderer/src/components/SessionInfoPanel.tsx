@@ -160,8 +160,8 @@ export function SessionInfoPanel({
 
   const endpoint = session.metadata.endpoint;
   const os = session.metadata.os;
-  const probed = typeof os.probedAt === 'number' || Boolean(os.hostname);
-  const probing = refreshing || session.status === 'connecting' || (
+  const probed = typeof os.probedAt === 'number' || Boolean(os.hostname || os.os || os.ips?.length);
+  const probing = refreshing || session.probe.running || session.status === 'connecting' || (
     session.status === 'connected' && session.probe.enabled && !probed &&
     !session.probe.lastAt && !session.probe.lastError && !os.probeError
   );
@@ -274,6 +274,7 @@ export function SessionInfoPanel({
                 <p>{t('sessionInfo.chainHint')}</p>
               </div>
             ) : null}
+            {session.probe.lastError ? <p className="chain-hint" role="status">{session.probe.lastError}</p> : null}
           </div>
         ) : null}
 
@@ -293,7 +294,7 @@ export function SessionInfoPanel({
           aria-label={t('sessionInfo.refresh')}
           data-tip={t('sessionInfo.refresh')}
           onClick={() => void refresh(session.id)}
-          disabled={probing}
+          disabled={refreshing || session.status === 'connecting'}
           aria-busy={probing ? 'true' : undefined}
         >
           {probing ? <Spinner /> : <IconRefresh size={14} />}

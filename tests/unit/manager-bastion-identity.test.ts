@@ -4,12 +4,13 @@ import type { ExecResult, SessionSpec, Settings } from '../../src/shared/types';
 const mock = vi.hoisted(() => ({
   handlers: null as null | { onData: (data: string) => void; onStatus: (status: string) => void },
   exec: vi.fn<() => Promise<ExecResult>>(),
+  write: vi.fn<(data: string) => void>(),
 }));
 vi.mock('../../src/main/session/ssh', () => ({
   startSshSession: async ({ handlers }: { handlers: NonNullable<typeof mock.handlers> }) => {
     mock.handlers = handlers;
     queueMicrotask(() => handlers.onStatus('connected'));
-    return { kind: 'ssh', posixShell: true, write() {}, resize() {}, kill() {}, exec: mock.exec };
+    return { kind: 'ssh', posixShell: true, write: mock.write, resize() {}, kill() {}, exec: mock.exec };
   },
 }));
 const { SessionManager } = await import('../../src/main/session/manager');
@@ -26,6 +27,7 @@ beforeEach(() => {
     ssh: { keepAliveSeconds: 0, profiles: [] }, appearance: {},
   } as unknown as Settings;
   mock.exec.mockReset().mockResolvedValue(result('hostname=gateway\nuser=ticket-938\nos=Linux\nips=192.0.2.10'));
+  mock.write.mockReset();
   manager = new SessionManager({ getSettings: () => settings, platform: 'linux', homeDir: '/tmp', knownHosts: {} as never, emit() {} });
 });
 afterEach(() => { manager.shutdown(); vi.useRealTimers(); });
@@ -136,6 +138,88 @@ describe('gateway ingress and actual shell identity', () => {
     expect(mock.exec).not.toHaveBeenCalled();
     expect(shell).toHaveBeenCalled();
     expect(manager.get(id)!.title).toBe('root@asset');
+  });
+
+  it('joins a manual refresh with the probe already running for a hop', async () => {
+    const id = await open();
+    output('ticket-938@gateway:~$ ');
+    manager.write(id, 'ssh bob@asset\r');
+    output('\r\nbob@asset:~$ ');
+    let finish!: (value: ExecResult) => void;
+    const shell = vi.spyOn(manager, 'execViaShell').mockImplementation(() =>
+      new Promise((resolve) => { finish = resolve; }),
+    );
+    await vi.advanceTimersByTimeAsync(450);
+    const refresh = manager.probe(id);
+    expect(manager.get(id)!.probe.running).toBe(true);
+    expect(shell).toHaveBeenCalledTimes(1);
+    finish(result('hostname=asset\nuser=bob\nos=Ubuntu\nips=10.0.0.8'));
+    expect((await refresh)?.os).toMatchObject({ hostname: 'asset', os: 'Ubuntu' });
+    expect(manager.get(id)!.probe.running).toBe(false);
+    expect(manager.get(id)!.metadata.endpoint.chain.at(-1)?.identity?.ips).toEqual(['10.0.0.8']);
+  });
+
+  it('reports a failed nested refresh and can refresh again with automatic probing off', async () => {
+    settings.probe.enabled = false;
+    const id = await open();
+    output('alice@gateway:~$ ');
+    manager.write(id, 'ssh bob@asset\r');
+    output('\r\nbob@asset:~$ ');
+    const shell = vi.spyOn(manager, 'execViaShell').mockResolvedValueOnce({
+      code: null, stdout: '', stderr: 'session is busy', timedOut: true,
+    }).mockResolvedValueOnce(result('hostname=asset\nuser=bob\nos=Ubuntu'));
+    expect((await manager.probe(id))?.os.probeError).toBe('session is busy');
+    expect(manager.get(id)!.probe.lastError).toBe('session is busy');
+    expect((await manager.probe(id))?.os.probeError).toBeUndefined();
+    expect(manager.get(id)!.metadata.os.os).toBe('Ubuntu');
+    expect(shell).toHaveBeenCalledTimes(2);
+  });
+
+  it('recognizes a mapped host from a split title after a split login banner', async () => {
+    const id = await open();
+    output('alice@gateway:~$ ');
+    manager.write(id, 'ssh -J relay.example -p2222 ticket@entry\r');
+    output('\r\nLast lo');
+    output('gin: Monday\r\nIPv4 address for eth0: 10.0.0.8\r\n\x1b]0;root@as');
+    output('set: ~\x07$ ');
+    expect(manager.get(id)!.metadata.endpoint.chain.at(-1)).toMatchObject({
+      access: { host: 'entry', username: 'ticket', port: 2222 },
+      identity: { hostname: 'asset', user: 'root', ips: ['10.0.0.8'] },
+    });
+    expect(manager.get(id)!.metadata.endpoint.chain[0]?.identity?.ips).toBeUndefined();
+  });
+
+  it('uses a login banner and a plain prompt to identify a hop for manual refresh', async () => {
+    settings.probe.enabled = false;
+    const id = await open();
+    output('alice@gateway:~$ ');
+    manager.write(id, 'ssh asset\r');
+    output('\r\nLast login: Monday\r\n$ ');
+    const refresh = manager.probe(id);
+    await vi.advanceTimersByTimeAsync(420);
+    const token = /YSHELL-ESB-(\w+)/.exec(mock.write.mock.lastCall?.[0] ?? '')?.[1];
+    expect(token).toBeDefined();
+    output('\r\nEASYSHELL-ESB-' + token + '\r\nhostname=asset\r\nuser=bob\r\nos=Debian\r\n');
+    output('EASYSHELL-ESE-' + token + ':0\r\n$ ');
+    expect((await refresh)?.os).toMatchObject({ hostname: 'asset', os: 'Debian' });
+    expect(mock.exec).not.toHaveBeenCalled();
+    expect(manager.get(id)!.metadata.endpoint.chain).toHaveLength(2);
+    expect(manager.get(id)!.metadata.endpoint.chain.at(-1)?.identity).toMatchObject({ hostname: 'asset', user: 'bob' });
+  });
+
+  it('counts distinct hosts closing in rapid succession with a plain prompt', async () => {
+    settings.probe.enabled = false;
+    const id = await open();
+    output('alice@gateway:~$ ');
+    manager.write(id, 'ssh bob@middle\r');
+    output('\r\nbob@middle:~$ ');
+    manager.write(id, 'ssh root@leaf\r');
+    output('\r\nroot@leaf:~# ');
+
+    output('\r\nConnection to leaf closed.\r\n$ ');
+    expect(manager.get(id)!.metadata.endpoint.displayName).toBe('bob@middle');
+    output('\r\nConnection to middle closed.\r\n$ ');
+    expect(manager.get(id)!.metadata.endpoint.displayName).toBe('alice@gateway');
   });
 
   it('ignores an exec probe that finishes after the shell enters another host', async () => {

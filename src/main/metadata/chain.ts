@@ -214,7 +214,7 @@ function hopIs(hop: SessionHop | undefined, identity: { username: string; hostna
 export function adoptPrompt(
   chain: SessionHop[],
   identity: { username: string; hostname: string; at: number; ttlMs: number },
-  context: { loggedIn: boolean; candidate?: SessionHop | null },
+  context: { loggedIn: boolean; candidate?: SessionHop | null; source?: 'prompt' | 'osc-title' },
 ): PromptAdoption {
   const current = topOf(chain);
   if (!current) return NO_MOVE;
@@ -238,7 +238,7 @@ export function adoptPrompt(
       ['ssh', 'mosh', 'telnet'].includes(context.candidate.access?.method ?? '');
     if (!candidateMatches(context.candidate, identity) && !mappedLogin) return NOTHING_HAPPENED;
     const update = commitHop(chain, context.candidate, {
-      source: 'prompt',
+      source: context.source ?? 'prompt',
       hostname: identity.hostname,
       username: identity.username,
     });
@@ -259,12 +259,12 @@ export function adoptPrompt(
     if (!context.loggedIn) return NO_MOVE;
     chain.push({
       access: { method: 'unknown', via: 'observed' },
-      identity: { hostname: identity.hostname, user: identity.username, source: 'prompt', observedAt: identity.at },
+      identity: { hostname: identity.hostname, user: identity.username, source: context.source ?? 'prompt', observedAt: identity.at },
       label,
       host: identity.hostname,
       hostname: identity.hostname,
       username: identity.username,
-      detectedBy: 'prompt',
+      detectedBy: context.source ?? 'prompt',
       confidence: 'medium',
       at: identity.at,
     });
@@ -294,7 +294,7 @@ export function adoptPrompt(
 
     chain.push({
       access: { method: 'unknown', via: 'observed', username: identity.username },
-      identity: { ...current.identity, hostname: identity.hostname, user: identity.username, source: 'prompt', observedAt: identity.at },
+      identity: { ...current.identity, hostname: identity.hostname, user: identity.username, source: context.source ?? 'prompt', observedAt: identity.at },
       label,
       host: current.host,
       hostname: identity.hostname,
@@ -303,7 +303,7 @@ export function adoptPrompt(
       // Same machine, another account: the address, the port and everything
       // probed about it still describe reality.
       sameHost: true,
-      detectedBy: 'prompt',
+      detectedBy: context.source ?? 'prompt',
       confidence: 'high',
       at: identity.at,
     });

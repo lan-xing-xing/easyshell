@@ -26,8 +26,8 @@ const POSIX_SCRIPT = [
   'echo "cpuCount=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)"',
   'echo "memoryKb=$(grep MemTotal /proc/meminfo 2>/dev/null | tr -dc \'0-9\')"',
   'echo "timezone=$( (cat /etc/timezone 2>/dev/null) || date +%Z 2>/dev/null)"',
-  'echo "ips=$( (hostname -I 2>/dev/null || ipconfig getifaddr en0 2>/dev/null) | tr " " "\n" | cut -d/ -f1 | grep -v "^$" | grep -v "^127\." | sort -u | paste -sd, -)"',
-].join('\n');
+  'echo "ips=$( (hostname -I 2>/dev/null || ipconfig getifaddr en0 2>/dev/null) | tr " " "\\n" | cut -d/ -f1 | grep -v "^$" | grep -v "^127\\." | sort -u | paste -sd, -)"',
+].join('; ');
 
 export function posixProbeScript(): string {
   return POSIX_SCRIPT;

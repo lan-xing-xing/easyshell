@@ -38,12 +38,12 @@ describe('buildShellInjection', () => {
     expect(line.indexOf('history 1')).toBeLessThan(line.indexOf('history -d -1'));
   });
 
-  it('still reports the exit code of the command, not of the cleanup', () => {
+  it('cleans history before a hidden command can be interrupted and reports its exit code', () => {
     const status = line.indexOf(`__easyshell_code=$?`);
     const cleanup = line.indexOf('history -d -1');
     const marker = line.indexOf('printf');
     expect(status).toBeGreaterThan(line.indexOf('{ echo hi ; } 2>&1'));
-    expect(status).toBeLessThan(cleanup);
+    expect(cleanup).toBeLessThan(marker);
     expect(line.lastIndexOf(`"$__easyshell_code"`)).toBeGreaterThan(cleanup);
     expect(marker).toBeGreaterThan(0);
   });

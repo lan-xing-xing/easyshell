@@ -75,7 +75,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** The session the previous test opened: its timers must not outlive the test. */
 let opened: InstanceType<typeof SessionManager> | null = null;
 
-async function open(kind: 'ssh' | 'local'): Promise<{ manager: InstanceType<typeof SessionManager>; id: string }> {
+async function open(kind: 'ssh' | 'local', username = 'root'): Promise<{ manager: InstanceType<typeof SessionManager>; id: string }> {
   // A session left behind keeps probing timers alive, and those timers write
   // into the pty through the arrays below — which the next test has just
   // emptied. Shutting it down is what keeps a probe from a finished test from
@@ -100,7 +100,7 @@ async function open(kind: 'ssh' | 'local'): Promise<{ manager: InstanceType<type
     kind === 'ssh'
       ? ({
           kind: 'ssh',
-          target: { host: '198.18.0.7', port: 22, username: 'root', auth: { type: 'agent' } },
+          target: { host: '198.18.0.7', port: 22, username, auth: { type: 'agent' } },
         } as never)
       : ({ kind: 'local', command: 'bash', args: [] } as never);
   const session = await manager.create(spec);
@@ -174,6 +174,24 @@ describe('a command the user is meant to watch', () => {
     expect(hoisted.writes).toEqual([]);
   });
 
+  it('coalesces bursts while delivering live output and flushing the tail before exit', async () => {
+    const { manager, id } = await open('ssh');
+    hoisted.events = [];
+    hoisted.sshExec = async (_command, options) => {
+      const { onData } = options as { onData: (chunk: string) => void };
+      for (let i = 0; i < 200; i += 1) onData('progress\n');
+      await vi.waitFor(() => expect(shown()).toContain('progress'));
+      expect(shown()).not.toContain('[exit');
+      onData('last line\n');
+      return { code: 0, stdout: '', stderr: '', timedOut: false };
+    };
+
+    await manager.runCommand(id, 'report');
+    expect(shown()).toContain('progress\r\n'.repeat(200) + 'last line\r\n');
+    expect(shown().indexOf('last line')).toBeLessThan(shown().indexOf('[exit 0]'));
+    expect(hoisted.events.filter((event) => event.type === 'session-output').length).toBeLessThan(10);
+  });
+
   it('reports a failed command the same way, with its exit code on screen', async () => {
     const { manager, id } = await open('ssh');
     hoisted.events = [];
@@ -191,6 +209,35 @@ describe('a command the user is meant to watch', () => {
     // Nothing streamed, so the failure reason is what the terminal shows.
     expect(display).toContain('ls: cannot access x');
     expect(display).toContain('[exit 2]');
+  });
+
+  it('restores the SSH prompt even when the shell never redraws after exec', async () => {
+    const { manager, id } = await open('ssh');
+    hoisted.handlers?.onData('\x1b[32mroot@host:~#\x1b[0m ');
+    hoisted.events = [];
+
+    await manager.runCommand(id, 'hostname');
+    await manager.runCommand(id, 'uptime');
+
+    expect(shown().match(/\[exit 0\]\x1b\[0m\r\nroot@host:~# /g)).toHaveLength(2);
+    expect(hoisted.writes).toEqual([]);
+  });
+
+  it('shows the prompt when an SSH command finishes during a hidden probe', async () => {
+    const { manager, id } = await open('ssh');
+    hoisted.handlers?.onData('root@host:~# ');
+    const probe = manager.execViaShell(id, 'pwd');
+    await vi.waitFor(() => expect(hoisted.writes).toHaveLength(1));
+    const token = /YSHELL-ESB-([0-9a-f]+)/.exec(hoisted.writes[0]!)?.[1];
+    hoisted.events = [];
+
+    await manager.runCommand(id, 'uptime');
+    hoisted.handlers?.onData(
+      '\r\nEASYSHELL-ESB-' + token + '\r\n/root\r\nEASYSHELL-ESE-' + token + ':0\r\nroot@host:~# ',
+    );
+    await probe;
+    await vi.waitFor(() => expect(shown()).toContain('[exit 0]\x1b[0m\r\nroot@host:~# '));
+    expect(shown()).not.toContain('/root');
   });
 
   it('leaves a local session alone: no tab switch, nothing written into its shell', async () => {
@@ -325,6 +372,63 @@ describe('a command on a machine reached by a login inside the tab', { timeout: 
     output('root@build-host:~# ');
   }
 
+  it.each([
+    ['named prompt', '\r\nroot@build-host:~# '],
+    ['terminal title', '\r\n\x1b]0;root@build-host: ~\x07# '],
+  ])('runs in the active shell after root times out and returns with a %s', async (_kind, rootPrompt) => {
+    const { manager, id } = await open('ssh', 'alice');
+    const endpoint = () => manager.list().find((item) => item.id === id)?.metadata.endpoint;
+    output('alice@build-host:~$ ');
+    manager.write(id, 'sudo su -\r');
+    output(rootPrompt);
+    expect(endpoint()?.username).toBe('root');
+
+    output('\r\n\x07timed out waiting for input: auto-logout\r\n/home/alice $ ');
+    expect(endpoint()?.username).toBe('alice');
+    manager.write(id, 'sudo su -\r');
+    output(rootPrompt);
+    expect(endpoint()?.username).toBe('root');
+    expect(endpoint()?.chain).toHaveLength(2);
+
+    hoisted.writes = [];
+    hoisted.events = [];
+    const running = manager.runCommand(id, 'id -un');
+    await answerLine('root', 0, true);
+    const result = await running;
+    expect(result.code).toBe(0);
+    expect(result.stdout.trim()).toBe('root');
+    expect(hoisted.execCalls).toHaveLength(0);
+    expect(manager.get(id)?.metadata.os.user).toBe('root');
+
+    await vi.waitFor(() => expect(shown()).toContain('root@build-host:~# '));
+    output('\r\n\x07timed out waiting for input: auto-logout\r\n/home/alice $ ');
+    expect(endpoint()?.username).toBe('alice');
+    expect(manager.get(id)?.metadata.os.user).toBe('alice');
+  });
+
+  it('uses the observed SSH account when the login mapped it to a different user', async () => {
+    const { manager, id } = await open('ssh', 'alice');
+    output('root@build-host:~# ');
+    expect(manager.get(id)?.metadata.endpoint.chain).toHaveLength(1);
+
+    const running = manager.runCommand(id, 'id -un');
+    await answerLine('root', 0, true);
+
+    expect((await running).stdout.trim()).toBe('root');
+    expect(hoisted.execCalls).toHaveLength(0);
+  });
+
+  it('follows a user switch recalled from history when only the title names the user', async () => {
+    const { manager, id } = await open('ssh', 'alice');
+    output('alice@build-host:~$ ');
+    manager.write(id, '\x1b[A\r');
+    output('\r\n\x1b]0;root@build-host: ~\x07# ');
+
+    const endpoint = manager.get(id)?.metadata.endpoint;
+    expect(endpoint?.chain.map((hop) => hop.username)).toEqual(['alice', 'root']);
+    expect(endpoint?.chain.at(-1)?.identity?.source).toBe('osc-title');
+  });
+
   it('types the command into the shell that is on screen', async () => {
     const { manager, id } = await open('ssh');
     await jumpToAnotherHost(manager, id);
@@ -392,6 +496,83 @@ describe('a command on a machine reached by a login inside the tab', { timeout: 
     expect(result.code).toBeNull();
     expect(result.stderr).toContain('not run on root@build-host');
     expect(shown()).toContain('not run on root@build-host');
+  });
+
+  it('waits for a split marker and a late prompt before the next command', async () => {
+    const { manager, id } = await open('ssh');
+    await jumpToAnotherHost(manager, id);
+    hoisted.events = [];
+    hoisted.writes = [];
+
+    const first = manager.runCommand(id, 'hostname');
+    await vi.waitFor(() => expect(hoisted.writes).toHaveLength(1));
+    const token = /YSHELL-ESB-([0-9a-f]+)/.exec(hoisted.writes[0]!)?.[1];
+    output('\r\nEASYSHELL-ESB-' + token + '\r\nbuild-host\r\nEASYSHELL-ESE-' + token + ':');
+    await sleep(20);
+    expect(shown()).not.toContain('[exit');
+    output('12\r\n');
+    expect((await first).code).toBe(12);
+
+    hoisted.writes = [];
+    const second = manager.runCommand(id, 'uptime');
+    await sleep(120);
+    expect(hoisted.writes).toHaveLength(0);
+    expect(shown()).not.toContain('$ uptime');
+    output('root@build-host:~# ');
+    await vi.waitFor(() => expect(hoisted.writes).toHaveLength(1), { timeout: 250, interval: 5 });
+    await answerLine('running', 0, true);
+    expect((await second).code).toBe(0);
+    await sleep(20);
+    expect(shown()).toContain('[exit 12]\x1b[0m\r\n');
+    expect(shown()).toContain('[exit 0]\x1b[0m\r\nroot@build-host:~# ');
+  });
+
+  it('hands each queued command the prompt without letting it be claimed twice', async () => {
+    const { manager, id } = await open('ssh');
+    await jumpToAnotherHost(manager, id);
+    hoisted.writes = [];
+    const first = manager.runCommand(id, 'first');
+    const second = manager.runCommand(id, 'second');
+    const third = manager.runCommand(id, 'third');
+
+    for (const [command, result] of [['first', first], ['second', second], ['third', third]] as const) {
+      await vi.waitFor(() => expect(hoisted.writes).toHaveLength(1));
+      expect(hoisted.writes[0]).toContain(command);
+      await answerLine(command, 0, true);
+      hoisted.writes = [];
+      expect((await result).stdout.trim()).toBe(command);
+    }
+  });
+
+  it('interrupts a stalled shell command and accepts the next real prompt', async () => {
+    const { manager, id } = await open('ssh');
+    await jumpToAnotherHost(manager, id);
+    hoisted.writes = [];
+    const stalled = manager.runCommand(id, 'sleep 60', { timeoutMs: 250 });
+    await vi.waitFor(() => expect(hoisted.writes).toHaveLength(1));
+    const token = /YSHELL-ESB-([0-9a-f]+)/.exec(hoisted.writes[0]!)?.[1];
+    output('\r\nEASYSHELL-ESB-' + token + '\r\npartial output');
+    expect(await stalled).toMatchObject({ timedOut: true, stderr: 'timeout', stdout: '\r\npartial output' });
+    expect(hoisted.writes[1]).toBe('\x03');
+    output('^C\r\nroot@build-host:~# ');
+
+    hoisted.writes = [];
+    const next = manager.runCommand(id, 'hostname');
+    await answerLine('build-host', 0);
+    expect((await next).code).toBe(0);
+  });
+
+  it('settles a running command when its terminal closes', async () => {
+    const { manager, id } = await open('ssh');
+    await jumpToAnotherHost(manager, id);
+    hoisted.writes = [];
+
+    const running = manager.runCommand(id, 'sleep 60');
+    await vi.waitFor(() => expect(hoisted.writes).toHaveLength(1));
+    manager.close(id);
+    expect(await running).toMatchObject({
+      code: null, timedOut: false, stderr: expect.stringContaining('the session ended'),
+    });
   });
 
   it('returns to the side channel once the user leaves that machine', async () => {

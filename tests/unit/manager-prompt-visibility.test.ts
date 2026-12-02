@@ -131,7 +131,7 @@ describe('a prompt the user is not looking at', () => {
     expect(shown()).toContain('root@outer:~#');
   }, 15_000);
 
-  it('is shown when the probe never answered and the shell came back', async () => {
+  it.each([false, true])('shows and tracks a logout during a hidden probe with end marker: %s', async (withMarker) => {
     const { manager, id } = await openedSession();
 
     manager.write(id, 'ssh root@inner');
@@ -141,13 +141,12 @@ describe('a prompt the user is not looking at', () => {
     expect(probe).not.toBeNull();
 
     hoisted.events = [];
-    // The line was read by a login prompt that is closing the session: the
-    // markers never come, and what the shell prints next must not be swallowed
-    // until the injection times out.
-    output('logout\r\nConnection to 198.18.0.9 closed.\r\nroot@outer:~# ');
-    await sleep(120);
-
-    expect(shown()).toContain('Connection to 198.18.0.9 closed.');
-    expect(shown()).toContain('root@outer:~#');
+    const token = /YSHELL-ESB-(\w+)/.exec(probe ?? '')?.[1];
+    const markers = withMarker ? '\r\nEASYSHELL-ESB-' + token + '\r\nEASYSHELL-ESE-' + token + ':0\r\n' : '';
+    output(markers + '\r\n\x07timed out waiting for input: auto-logout\r\n/root # ');
+    await vi.waitFor(() => expect(manager.get(id)?.metadata.endpoint.displayName).toBe('root@outer'));
+    expect(shown()).toContain('timed out waiting for input: auto-logout');
+    expect(shown()).toContain('/root #');
+    manager.shutdown();
   }, 15_000);
 });

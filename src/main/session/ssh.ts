@@ -259,7 +259,6 @@ function execRemote(
     let stderr = '';
     let timedOut = false;
     let settled = false;
-    let timer: NodeJS.Timeout | undefined;
     let channel: ClientChannel | null = null;
     const timeoutMs = options?.timeoutMs ?? 15_000;
 
@@ -269,43 +268,52 @@ function execRemote(
     const finish = (code: number | null) => {
       if (settled) return;
       settled = true;
-      if (timer) clearTimeout(timer);
+      clearTimeout(timer);
       options?.signal?.removeEventListener('abort', onAbort);
       resolve({ code, stdout, stderr, timedOut });
     };
     const onAbort = () => {
+      const reason = timedOut ? 'timeout' : 'interrupted';
+      stderr = stderr ? stderr + '\n' + reason : reason;
+      finish(null);
       try {
         channel?.close();
       } catch {
-        // Already gone; the close handler settles either way.
+        // The channel may already be gone.
       }
-      // A channel that refuses to close must not leave the caller waiting.
-      setTimeout(() => finish(null), 250);
     };
 
+    // Opening the exec channel is part of the timeout. A late reply must
+    // release its channel without streaming into an already finished command.
+    const timer = setTimeout(() => {
+      timedOut = true;
+      onAbort();
+    }, timeoutMs);
     if (options?.signal?.aborted) {
-      finish(null);
+      onAbort();
       return;
     }
     options?.signal?.addEventListener('abort', onAbort, { once: true });
 
     client.exec(payload, (error, next) => {
+      if (settled) {
+        next?.close();
+        return;
+      }
       if (error) {
         stderr += error.message;
         finish(null);
         return;
       }
       channel = next;
-      timer = setTimeout(() => {
-        timedOut = true;
-        onAbort();
-      }, timeoutMs);
       next.on('data', (data: Buffer) => {
+        if (settled) return;
         const chunk = data.toString('utf8');
         stdout += chunk;
         emit(chunk);
       });
       next.stderr.on('data', (data: Buffer) => {
+        if (settled) return;
         const chunk = data.toString('utf8');
         stderr += chunk;
         emit(chunk);

@@ -1,12 +1,16 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Server as NetServer } from 'node:net';
 import type { Duplex } from 'node:stream';
-import { Server } from 'ssh2';
+import { Server, utils } from 'ssh2';
 import type { Connection } from 'ssh2';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startSshSession } from '../../src/main/session/ssh';
+import { createSftpProvider } from '../../src/main/sftp/provider';
 import type { KnownHostsStore } from '../../src/main/session/known-hosts';
 import type { SessionBackend } from '../../src/main/session/types';
 import type { Settings, SshPortForward } from '../../src/shared/types';
@@ -18,6 +22,7 @@ let destinationPort: number;
 let rejectRemote: boolean;
 let rejectShell: boolean;
 let backend: SessionBackend | undefined;
+const remoteFiles = new Map<string, Buffer>();
 const connections = new Set<Connection>();
 const servers = new Set<NetServer>();
 const streams = new Set<Duplex>();
@@ -80,6 +85,7 @@ beforeEach(async () => {
   rejectRemote = false;
   rejectShell = false;
   backend = undefined;
+  remoteFiles.clear();
   onError.mockClear();
   onForwardError.mockClear();
   onExit.mockClear();
@@ -103,6 +109,42 @@ beforeEach(async () => {
       const session = accept();
       session.on('pty', (acceptPty) => acceptPty?.());
       session.on('shell', (acceptShell) => { track(acceptShell()); });
+      session.on('sftp', (acceptSftp) => {
+        const sftp = acceptSftp();
+        const { STATUS_CODE, OPEN_MODE } = utils.sftp;
+        sftp.on('OPEN', (id, path, flags) => {
+          if (!(flags & OPEN_MODE.EXCL) || remoteFiles.has(path)) {
+            sftp.status(id, STATUS_CODE.FAILURE, 'destination already exists or exclusive open missing');
+            return;
+          }
+          remoteFiles.set(path, Buffer.alloc(0));
+          sftp.handle(id, Buffer.from(path));
+        });
+        sftp.on('WRITE', (id, handle, offset, chunk) => {
+          const path = handle.toString();
+          const current = remoteFiles.get(path);
+          if (!current || offset !== current.length) {
+            sftp.status(id, STATUS_CODE.FAILURE);
+            return;
+          }
+          remoteFiles.set(path, Buffer.concat([current, chunk]));
+          sftp.status(id, STATUS_CODE.OK);
+        });
+        sftp.on('CLOSE', (id) => sftp.status(id, STATUS_CODE.OK));
+        sftp.on('REMOVE', (id, path) => {
+          remoteFiles.delete(path);
+          sftp.status(id, STATUS_CODE.OK);
+        });
+      });
+      session.on('exec', (acceptExec, _reject, info) => {
+        const respond = () => {
+          const channel = track(acceptExec());
+          channel.exit(0);
+          channel.end('ready\n');
+        };
+        if (info.command === 'delayed') setTimeout(respond, 250);
+        else respond();
+      });
     });
     connection.on('tcpip', (accept, _reject, info) => {
       const channel = track(accept());
@@ -162,6 +204,46 @@ afterEach(async () => {
 });
 
 describe('SSH port forwarding over a real SSH transport', () => {
+  it('streams an SFTP upload without overwriting an existing file and removes cancelled partials', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'easyshell-sftp-'));
+    try {
+      const localPath = join(dir, 'fixture.bin');
+      const data = Buffer.alloc(160 * 1024, 0xbc);
+      data[0] = 0;
+      await writeFile(localPath, data);
+      const session = await start([]);
+      const channel = await session.sftp!();
+      const provider = createSftpProvider(channel);
+      const neverAbort = new AbortController().signal;
+      const progress = vi.fn();
+      await provider.uploadNew!(localPath, '/fixture.bin', neverAbort, progress);
+      expect(progress).toHaveBeenLastCalledWith(data.length);
+      expect(remoteFiles.get('/fixture.bin')).toEqual(data);
+
+      await expect(provider.uploadNew!(localPath, '/fixture.bin', neverAbort, progress))
+        .rejects.toThrow('destination already exists');
+      expect(remoteFiles.get('/fixture.bin')).toEqual(data);
+
+      const controller = new AbortController();
+      await expect(provider.uploadNew!(localPath, '/partial.bin', controller.signal, () => controller.abort()))
+        .rejects.toThrow(/abort/i);
+      expect(remoteFiles.has('/partial.bin')).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('times out while opening an exec channel and leaves the SSH connection usable', async () => {
+    const session = await start([]);
+    const onData = vi.fn();
+    expect(await session.exec('delayed', { timeoutMs: 80, onData })).toMatchObject({
+      code: null, timedOut: true, stderr: 'timeout',
+    });
+    expect(await session.exec('echo ready')).toMatchObject({ code: 0, stdout: 'ready\n' });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(onData).not.toHaveBeenCalled();
+  });
+
   it('transfers local and remote traffic, including replies after EOF', async () => {
     const local = await freePort();
     const remote = await freePort();

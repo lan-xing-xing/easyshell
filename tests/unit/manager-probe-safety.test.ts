@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { Settings } from '../../src/shared/types';
+import type { SessionEvent, Settings } from '../../src/shared/types';
+import { posixProbeScript } from '../../src/main/metadata/probe';
 
 /**
  * The shell probe types into the user's terminal, which makes the tty a shared
@@ -14,6 +15,7 @@ import type { Settings } from '../../src/shared/types';
  */
 const hoisted = vi.hoisted(() => ({
   writes: [] as string[],
+  events: [] as SessionEvent[],
   handlers: null as null | {
     onData: (chunk: string) => void;
     onStatus: (status: 'connecting' | 'connected') => void;
@@ -64,12 +66,13 @@ function output(chunk: string): void {
 /** A manager with one connected session parked at `root@harbor-node:~#`. */
 async function openedSession(): Promise<{ manager: InstanceType<typeof SessionManager>; id: string }> {
   hoisted.writes = [];
+  hoisted.events = [];
   const manager = new SessionManager({
     getSettings: () => settings,
     platform: 'linux',
     homeDir: '/root',
     knownHosts: {} as never,
-    emit: () => undefined,
+    emit: (event) => hoisted.events.push(event),
   });
   const session = await manager.create({ kind: 'local', command: 'bash', args: [] } as never);
   await sleep(30);
@@ -142,4 +145,72 @@ describe('a login prompt is never typed into', () => {
     expect(result.timedOut).toBe(true);
     expect(hoisted.writes.slice(before + 1)).toEqual(['x']);
   }, 15_000);
+});
+
+describe('hidden probe interrupted by terminal input', () => {
+  const shown = () => hoisted.events
+    .filter((event): event is Extract<SessionEvent, { type: 'session-output' }> => event.type === 'session-output')
+    .map((event) => event.data).join('');
+
+  it.each(['\r', '\x1b[A', '\x1b[B', 'ssh alice@inner\r'])(
+    'hides a split echo and markers after input %j while preserving the next shell output',
+    async (input) => {
+      const { manager, id } = await openedSession();
+      try {
+        hoisted.events = [];
+        const probe = manager.execViaShell(id, 'printf probe-facts');
+        await vi.waitFor(() => expect(hoisted.writes).toHaveLength(1));
+        const line = hoisted.writes[0]!;
+        const token = /YSHELL-ESB-([a-f0-9]+)/.exec(line)![1]!;
+        output(line.slice(0, 12));
+        manager.write(id, input);
+        expect(hoisted.writes[1]).toBe(input);
+        expect((await probe).stderr).toBe('interrupted by user input');
+        output(line.slice(12) + '\r\nEASYSHELL-ES');
+        output('B-' + token + '\r\nprobe-facts\r\nEASYSHELL-ESE-' + token.slice(0, 4));
+        output(token.slice(4) + ':0\r\n');
+
+        const next = input.startsWith('ssh')
+          ? "\r\nalice@inner's password: "
+          : '\r\nroot@harbor-node:~# user-history';
+        output(next);
+        expect(shown()).toBe(next);
+      } finally {
+        manager.shutdown();
+      }
+    },
+  );
+
+  it('writes the system probe as a single submitted line', async () => {
+    const { manager, id } = await openedSession();
+    try {
+      const probe = manager.execViaShell(id, posixProbeScript());
+      await vi.waitFor(() => expect(hoisted.writes).toHaveLength(1));
+      const line = hoisted.writes[0]!;
+      expect(line.slice(0, -1)).not.toMatch(/[\r\n]/);
+      expect(line.endsWith('\r')).toBe(true);
+      manager.shutdown();
+      await probe;
+    } finally {
+      manager.shutdown();
+    }
+  });
+
+  it('still hides a slow frame after the probe caller times out', async () => {
+    const { manager, id } = await openedSession();
+    try {
+      hoisted.events = [];
+      const probe = manager.execViaShell(id, 'printf probe-facts', 50);
+      await vi.waitFor(() => expect(hoisted.writes).toHaveLength(1));
+      const line = hoisted.writes[0]!;
+      const token = /YSHELL-ESB-([a-f0-9]+)/.exec(line)![1]!;
+      expect((await probe).timedOut).toBe(true);
+      output(line + '\r\nEASYSHELL-ESB-' + token + '\r\nprobe-facts\r\n');
+      output('EASYSHELL-ESE-' + token + ':0\r\n');
+      output('real shell output\r\n');
+      expect(shown()).toBe('real shell output\r\n');
+    } finally {
+      manager.shutdown();
+    }
+  });
 });

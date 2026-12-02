@@ -19,6 +19,12 @@ try {
     body: `
       import { createMockBridge } from '/src/dev/mockBridge.ts';
       window.easyshell = createMockBridge();
+      const probeSession = window.easyshell.probeSession;
+      window.easyshell.probeSession = async (id) => {
+        if (!window.failProbe) return probeSession(id);
+        const session = await window.easyshell.getSession(id);
+        return { ...session.metadata, os: { ...session.metadata.os, probeError: 'session is busy' } };
+      };
       await window.easyshell.updateSettings({ locale: 'zh' });
       await import('/src/main.tsx?chain-test');
     `,
@@ -80,6 +86,13 @@ try {
   });
   await page.getByText('已观察到会话变化，具体接入命令未知。').waitFor();
   assert.ok(!(await current.innerText()).includes('接入端口'));
+  await page.evaluate(() => { window.failProbe = true; });
+  await page.locator('.info-footer button').first().click();
+  await page.getByText('会话信息刷新失败（session is busy）').waitFor();
+  assert.equal(await page.getByText('会话信息已刷新', { exact: true }).count(), 0);
+  await page.evaluate(() => { window.failProbe = false; });
+  await page.locator('.info-footer button').first().click();
+  await page.getByText('会话信息已刷新', { exact: true }).waitFor();
   await page.setViewportSize({ width: 1000, height: 760 });
   assert.ok(await chain.evaluate((element) => element.scrollWidth <= element.clientWidth));
   assert.deepEqual(errors, []);

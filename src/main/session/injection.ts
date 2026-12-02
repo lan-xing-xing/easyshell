@@ -206,16 +206,19 @@ export interface ShellInjection {
  * word), so the copy the shell echoes back never contains the marker verbatim
  * and cannot be mistaken for the start of the capture.
  */
-export function buildShellInjection(token: string, command: string): ShellInjection {
+export function buildShellInjection(token: string, command: string, visible = false): ShellInjection {
   const beginMarker = `EASYSHELL-ESB-${token}`;
   const endMarker = `EASYSHELL-ESE-${token}`;
   const beginWord = `"EAS"''"YSHELL-ESB-${token}"`;
   const endWord = `"EAS"''"YSHELL-ESE-${token}"`;
 
-  const line = [
-    `printf '\\n%s' ${beginWord}`,
-    `{ ${command} ; } 2>&1`,
-    '__easyshell_code=$?',
+  // Decode multiline commands after the line editor has accepted one entry.
+  const escaped = !visible && /[\r\n]/.test(command)
+    ? command.replace(/\\/g, '\\\\').replace(/\r\n?/g, '\n').replace(/\n/g, '\\n').replace(/'/g, "'\\''")
+    : null;
+  const script = escaped === null ? command :
+    `__easyshell_script=$(printf '%b_' '${escaped}'); eval "\${__easyshell_script%_}"`;
+  const historyCleanup = [
     // `history 1` prints the newest entry; the token check keeps shells that
     // never recorded the line (HISTCONTROL=ignorespace, fish) from deleting
     // whatever came before it. Dash and friends have no history builtin at all,
@@ -223,6 +226,14 @@ export function buildShellInjection(token: string, command: string): ShellInject
     '__easyshell_last=$({ history 1 ; } 2>/dev/null)',
     `case "$__easyshell_last" in *"YSHELL-ESB-${token}"*) history -d -1 2>/dev/null ;; esac`,
     'unset __easyshell_last',
+  ];
+  const line = [
+    ...(!visible ? historyCleanup : []),
+    `printf '\\n%s' ${beginWord}`,
+    `{ ${script} ; } 2>&1`,
+    '__easyshell_code=$?',
+    ...(escaped === null ? [] : ['unset __easyshell_script']),
+    ...(visible ? historyCleanup : []),
     `printf '\\n%s:%s\\n' ${endWord} "$__easyshell_code"`,
     'unset __easyshell_code',
   ].join('; ');
@@ -311,35 +322,13 @@ export function isBarePromptRepaint(chunk: string, promptBefore: string): boolea
  * for the timeout would freeze the terminal for seconds — and then throw away
  * the very output that says the session ended.
  *
- * The text is read without its escape sequences, and the leading control bytes
- * are the BEL and mode switches a shell emits between the report and the CR that
- * starts its line.
+ * Match from the start of the real report, including its terminal controls.
+ * Preceding bytes may be arbitrary fragments of the hidden command's echo.
  */
 const SESSION_END =
-  /(?:^|[\r\n])[\s\x00-\x1f]*(?:logout\b|timed out waiting for input|auto-logout|(?:Shared )?[Cc]onnection (?:to \S+ )?closed\.|[Cc]onnection closed by \S+|[Cc]onnection reset by \S+)/i;
+  /(?:^|[\r\n])(?:[^\S\r\n]|[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f]|\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\))*(?:logout\b|timed out waiting for input|auto-logout|(?:Shared )?connection (?:to \S+ )?closed\.|connection closed by \S+|connection reset by \S+)/i;
 
-export function looksLikeSessionEnd(text: string): boolean {
-  return SESSION_END.test(stripAnsi(text));
-}
-
-/**
- * What of an interrupted capture may still be shown.
- *
- * The captured block is mostly the app's own line and its echo, which stay out
- * of the display; everything else in it is output the user would have seen if
- * the probe had never been typed there.
- */
-export function injectionCaptureToDisplay(buffer: string): string {
-  const lines = stripAnsi(buffer)
-    .split(/\r?\n/)
-    .map((line) => line.replace(/\s+$/, ''))
-    .filter((line) => {
-      if (!line.trim()) return false;
-      // The typed line, its echo and either marker.
-      if (line.includes('YSHELL-ES')) return false;
-      if (line.includes('__easyshell')) return false;
-      if (/^\s*printf '\\n/.test(line)) return false;
-      return true;
-    });
-  return lines.join('\r\n');
+export function sessionEndOutput(text: string): string | undefined {
+  const match = SESSION_END.exec(text);
+  return match ? text.slice(match.index) : undefined;
 }

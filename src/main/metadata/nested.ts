@@ -19,6 +19,7 @@
  */
 
 import type { SessionHop } from '../../shared/types';
+import { tokenize } from '../cli/parse';
 
 export type NestedSignal =
   /**
@@ -110,16 +111,25 @@ function splitHostUser(target: string): { host: string; username?: string } {
 
 /** Extracts `host`, `user`, `port` from the arguments of an ssh/mosh command. */
 export function parseSshTarget(args: string): { host: string; username?: string; port?: number } | null {
-  const tokens = args.trim().split(/\s+/).filter(Boolean);
+  const tokens = tokenize(args);
   let port: number | undefined;
   let username: string | undefined;
   let target: string | undefined;
 
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i] as string;
+    if (token === '-N' || token === '-G' || token === '-V' || token === '-O' || token === '-W') return null;
+    if (/^-[pl].+/.test(token)) {
+      if (token[1] === 'l') username = token.slice(2);
+      else {
+        const value = Number(token.slice(2));
+        if (Number.isInteger(value) && value > 0 && value <= 65535) port = value;
+      }
+      continue;
+    }
     if (token === '-p' || token === '--port') {
       const value = Number(tokens[i + 1]);
-      if (Number.isFinite(value) && value > 0) port = value;
+      if (Number.isInteger(value) && value > 0 && value <= 65535) port = value;
       i += 1;
       continue;
     }
@@ -128,7 +138,7 @@ export function parseSshTarget(args: string): { host: string; username?: string;
       i += 1;
       continue;
     }
-    if (token === '-i' || token === '-o' || token === '-F' || token === '-J') {
+    if (/^-[ioFJbcDEeILmQRSw]$/.test(token)) {
       i += 1;
       continue;
     }
@@ -143,6 +153,18 @@ export function parseSshTarget(args: string): { host: string; username?: string;
   }
 
   if (!target) return null;
+  if (target.startsWith('ssh://')) {
+    try {
+      const url = new URL(target);
+      return {
+        host: url.hostname.replace(/^\[|\]$/g, ''),
+        username: username ?? (url.username ? decodeURIComponent(url.username) : undefined),
+        port: port ?? (url.port ? Number(url.port) : undefined),
+      };
+    } catch {
+      return null;
+    }
+  }
   const parsed = splitHostUser(target);
   if (!parsed.host) return null;
   return { host: parsed.host, username: username ?? parsed.username, port };
@@ -305,8 +327,10 @@ export class NestedDetector {
   private line = new CommandLine();
   /** Output not read yet: the tail of the last chunk, kept for split lines. */
   private pending = '';
+  private titleTail = '';
   private lastTitleIdentity: string | undefined;
   private lastPopAt = 0;
+  private lastClosedHost: string | undefined;
 
   constructor(private enabled = true) {}
 
@@ -401,7 +425,10 @@ export class NestedDetector {
     if (!signal) return;
     // A typed line is the user's own word: it always ends a hop, and it opens
     // the episode the shell's echoes of it belong to.
-    if (signal.type === 'pop') this.lastPopAt = now;
+    if (signal.type === 'pop') {
+      this.lastPopAt = now;
+      this.lastClosedHost = undefined;
+    }
     signals.push(signal);
   }
 
@@ -410,7 +437,13 @@ export class NestedDetector {
     if (!this.enabled) return [];
     const signals: NestedSignal[] = [];
 
-    for (const match of chunk.matchAll(OSC_TITLE)) {
+    const titleText = this.titleTail + chunk;
+    const titleStart = titleText.lastIndexOf('\x1b]');
+    const titleEnd = Math.max(titleText.lastIndexOf('\x07'), titleText.lastIndexOf('\x1b\\'));
+    this.titleTail = titleStart > titleEnd && titleText.length - titleStart <= 1024
+      ? titleText.slice(titleStart)
+      : titleText.endsWith('\x1b') ? '\x1b' : '';
+    for (const match of titleText.matchAll(OSC_TITLE)) {
       const content = (match[1] ?? '').trim();
       if (!content) continue;
       const parsed = /^(?:([\w.\\-]+)@)?([\w.-]+)[:\s]/.exec(content);
@@ -448,8 +481,11 @@ export class NestedDetector {
     }
     for (const match of text.matchAll(CONNECTION_CLOSED)) {
       consumed = Math.max(consumed, (match.index ?? 0) + match[0].length);
-      if (this.opensPopEpisode(now)) {
-        const host = match[1];
+      const host = match[1];
+      const distinctHost = this.lastClosedHost && host && this.lastClosedHost !== host;
+      this.lastClosedHost = host;
+      if (distinctHost || this.opensPopEpisode(now)) {
+        this.lastPopAt = now;
         signals.push({ type: 'pop', origin: 'printed', host, reason: `closed:${host ?? ''}` });
       }
     }
@@ -484,11 +520,21 @@ export class NestedDetector {
     return true;
   }
 
+  leftHop(): void {
+    this.lastTitleIdentity = undefined;
+  }
+
+  enteredHop(): void {
+    this.lastPopAt = 0;
+    this.lastClosedHost = undefined;
+  }
+
   reset(): void {
     this.line.reset();
     this.pending = '';
-    this.lastTitleIdentity = undefined;
-    this.lastPopAt = 0;
+    this.titleTail = '';
+    this.leftHop();
+    this.enteredHop();
   }
 }
 
@@ -685,14 +731,14 @@ export function analyseCommandLine(rawLine: string, now = Date.now()): NestedSig
     return { type: 'pop', origin: 'typed', reason: 'exit' };
   }
 
-  const sshLike = /^(?:ssh|mosh)\s+(.+)$/.exec(command);
+  const sshLike = /^(?:(?:command|exec)\s+)?(ssh|mosh)\s+(.+)$/.exec(command);
   if (sshLike) {
-    const target = parseSshTarget(sshLike[1] ?? '');
+    const target = parseSshTarget(sshLike[2] ?? '');
     if (!target) return null;
     return {
       type: 'push',
       hop: {
-        access: { method: command.startsWith('mosh ') ? 'mosh' : 'ssh', via: 'command', ...target, port: target.port ?? SSH_DEFAULT_PORT },
+        access: { method: sshLike[1] === 'mosh' ? 'mosh' : 'ssh', via: 'command', ...target, port: target.port ?? SSH_DEFAULT_PORT },
         label: target.username ? `${target.username}@${target.host}` : target.host,
         host: target.host,
         username: target.username,

@@ -413,15 +413,18 @@ describe('a shell that timed itself out', () => {
     expect(after.username).toBe('alice');
   });
 
-  it('pops one hop, not two, when the prompt underneath is readable', async () => {
+  it.each([false, true])('deduplicates a timeout and the parent prompt batched together: %s', async (batched) => {
     const { manager, id } = await openedTab();
     await loginTo(manager, id);
     await becomeRoot(manager, id);
 
-    output('\x1b[?2004l\r\x07timed out waiting for input: auto-logout\r');
-    // The prompt the shell underneath repaints is the same departure, already
-    // counted: the machine the tab was opened on must still be there.
-    output('alice@host4:~$ ');
+    const report = '\x1b[?2004l\r\x07timed out waiting for input: auto-logout\r';
+    const prompt = 'alice@host4:~$ ';
+    if (batched) output(report + prompt);
+    else {
+      output(report);
+      output(prompt);
+    }
     await sleep(30);
 
     const after = session(manager, id).metadata.endpoint;

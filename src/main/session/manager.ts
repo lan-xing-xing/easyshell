@@ -34,12 +34,11 @@ import {
 } from '../metadata/probe';
 import {
   buildShellInjection,
-  injectionCaptureToDisplay,
   injectionTailToDisplay,
   isBarePromptRepaint,
   looksLikeCredentialPrompt,
   looksLikePromptTail,
-  looksLikeSessionEnd,
+  sessionEndOutput,
   promptIdentity,
   promptOnScreen,
   stripAnsi,
@@ -53,6 +52,9 @@ import type { SshCredential } from '../../shared/types';
 import type { ExecOptions, SessionBackend } from './types';
 
 const BUFFER_LIMIT = 256 * 1024;
+const COMMAND_OUTPUT_BATCH_MS = 12;
+const COMMAND_OUTPUT_BATCH_SIZE = 64 * 1024;
+const SHELL_IDLE_QUIET_MS = 400;
 
 /** Dim / reset, around the annotations the app itself writes into a terminal. */
 const DISPLAY_DIM = '\x1b[2m';
@@ -61,12 +63,14 @@ const DISPLAY_RESET = '\x1b[0m';
 const INJECTION_DRAIN_IDLE_MS = 250;
 /** Upper bound, so a slow prompt (or a slow link) cannot freeze the display. */
 const INJECTION_DRAIN_MAX_MS = 2000;
+/** Keep capturing a slow reply briefly after a hidden request times out. */
+const HIDDEN_TIMEOUT_DRAIN_MS = 3000;
 
 /** How long after an injection a repeated prompt repaint is still swallowed. */
 const INJECTION_REPAINT_GUARD_MS = 3000;
 
 /** How long the shell gets to settle after a nested login before it is typed to. */
-const SHELL_PROBE_DELAY_MS = 1200;
+const SHELL_PROBE_DELAY_MS = 400;
 
 /**
  * How long a command typed into a nested shell may run before the app stops
@@ -187,14 +191,16 @@ interface PendingInjection {
    * opposite: the user is watching a machine they are responsible for.
    */
   visible: boolean;
-  /** How much of the visible capture has already been shown. */
-  shown: number;
-  command: string;
+  /** Echo before the begin marker, or bytes still being checked for the end marker. */
   buffer: string;
-  startedAt: number;
+  started: boolean;
+  captured: string[];
+  recentOutput: string;
   timer: NodeJS.Timeout;
   /** Set once the end marker arrived; the promise has resolved by then. */
   settled: boolean;
+  /** The caller let go, but the hidden command's output is still arriving. */
+  interrupted: boolean;
   /** Everything seen after the end marker, normally the prompt repaint. */
   drained: string;
   drainTimer: NodeJS.Timeout | null;
@@ -202,6 +208,13 @@ interface PendingInjection {
   /** The prompt that was on screen when the line was typed. */
   promptBefore: string;
   resolve: (result: ExecResult) => void;
+}
+
+interface ShellInjectionOptions {
+  visible?: boolean;
+  signal?: AbortSignal;
+  onStart?: () => void;
+  waitForProbeDrain?: boolean;
 }
 
 interface Runtime {
@@ -213,7 +226,7 @@ interface Runtime {
   /** Text the current host printed about itself since the last hop change. */
   bannerText: string;
   /** `user@host` of the last prompt painted, for spotting a changed machine. */
-  promptLabel: string;
+  hasObservedPrompt: boolean;
   /** When output carried a login banner; the next changed prompt is the host. */
   loginSignalAt: number;
   /**
@@ -239,25 +252,30 @@ interface Runtime {
    * The one shell probe a hop is allowed, and how far it got. `Depth` is the
    * chain length that was answered, so a new hop always deserves a new probe.
    */
-  shellProbeTimer: NodeJS.Timeout | null;
-  shellProbeTimerDepth: number;
-  shellProbeDepth: number;
-  shellProbeAttempts: number;
+  probeRun: { controller: AbortController; promise: Promise<void> } | null;
   /** Keys the user typed on the current line and has not submitted yet. */
   pendingInput: string;
   /** Invalidates work scheduled against an earlier state of the input line. */
   inputVersion: number;
   /** A submitted command's echo is not a returned shell prompt. */
   awaitingLineBreak: boolean;
-  probeBusy: boolean;
   probeFailures: number;
   everConnected: boolean;
   injection: PendingInjection | null;
+  visibleShellWaiters: number;
+  shellWaiters: Set<() => void>;
+  /** Prompt to match after a watched command's exit marker. */
+  promptAfterCommand: string;
+  commandOutput: string;
+  commandOutputTimer: NodeJS.Timeout | null;
   /** Prompt text on screen, kept by the last injection. */
   promptText: string;
   /** Until when a bare prompt repaint is swallowed instead of printed. */
   repaintGuardUntil: number;
+  /** An SSH command printed its result while a hidden probe still held the prompt. */
+  restorePromptAfterProbe: boolean;
   lastOutputAt: number;
+  loginTail: string;
   tailText: string;
   altScreen: boolean;
   titleLocked: boolean;
@@ -394,26 +412,29 @@ export class SessionManager {
       detector: new NestedDetector(settings.probe.nestedDetection),
       timer: null,
       bannerText: '',
-      promptLabel: '',
+      hasObservedPrompt: false,
       loginSignalAt: 0,
       lastDeparture: null,
-      shellProbeTimer: null,
-      shellProbeTimerDepth: 0,
-      shellProbeDepth: 0,
-      shellProbeAttempts: 0,
+      probeRun: null,
       candidate: null,
       escalation: null,
       credential,
       pendingInput: '',
       inputVersion: 0,
       awaitingLineBreak: false,
-      probeBusy: false,
       probeFailures: 0,
       everConnected: false,
       injection: null,
+      visibleShellWaiters: 0,
+      shellWaiters: new Set(),
+      promptAfterCommand: '',
+      commandOutput: '',
+      commandOutputTimer: null,
       promptText: '',
       repaintGuardUntil: 0,
+      restorePromptAfterProbe: false,
       lastOutputAt: nowMs(),
+      loginTail: '',
       tailText: '',
       altScreen: false,
       titleLocked: Boolean(spec.title),
@@ -506,6 +527,8 @@ export class SessionManager {
     if (!runtime || runtime.closed || !data) return;
     runtime.info.lastActivityAt = nowMs();
     runtime.inputVersion += 1;
+    runtime.promptAfterCommand = '';
+    this.wakeShellWaiters(runtime);
     this.cancelCwdRefresh(runtime);
     // What is on the user's line right now. The shell probe must never type on
     // top of it, and this is how the probe knows.
@@ -526,13 +549,10 @@ export class SessionManager {
 
     const injection = runtime.injection;
     if (injection) {
-      // The user is typing while a probe is in flight: hand the input over to
-      // the shell, and let go of the probe at once — whether it already has its
-      // answer or not. A line that is still waiting for one may have landed on a
-      // login prompt and been read as the password; leaving it in flight would
-      // keep the app convinced it knows what is on screen, and the next attempt
-      // would type again into the same prompt.
+      // Forward keys immediately. A hidden command may still be echoing or
+      // sending results, so keep its capture after releasing its caller.
       if (injection.settled) this.finishInjection(runtime, injection);
+      else if (!injection.visible) this.interruptHiddenInjection(injection, 'interrupted by user input', true);
       else this.abortInjection(runtime, 'interrupted by user input');
     }
     // Invalidate after finishing the drain: it may restore the previous prompt.
@@ -543,6 +563,7 @@ export class SessionManager {
       runtime.awaitingLineBreak = submitted >= 0;
     }
     runtime.repaintGuardUntil = 0;
+    runtime.restorePromptAfterProbe = false;
     this.cancelCwdRefresh(runtime);
     runtime.backend?.write(data);
   }
@@ -603,7 +624,13 @@ export class SessionManager {
 
   shutdown(): void {
     for (const runtime of this.runtimes.values()) {
+      this.flushCommandOutput(runtime);
+      runtime.closed = true;
+      this.wakeShellWaiters(runtime);
       if (runtime.timer) clearTimeout(runtime.timer);
+      this.cancelCwdRefresh(runtime);
+      this.invalidateProbe(runtime);
+      this.abortInjection(runtime, 'the session ended', false);
       runtime.backend?.kill();
     }
     this.runtimes.clear();
@@ -631,10 +658,9 @@ export class SessionManager {
    *
    * *Where* it runs is decided by the chain, not by the tab. A nested login
    * (`ssh`, `su`, `sudo -i`) replaces the machine the interactive shell answers
-   * for while the side channel still dials the address the tab was created with,
-   * so from the first hop on the command is typed into the shell that is on
-   * screen (`runCommandOnCurrentHop()`). A tab that is still on its own machine
-   * keeps the out-of-band channel.
+   * for an SSH exec channel is tied to the original connection. Nested and
+   * mapped identities run in the shell on screen (`runCommandOnCurrentHop()`).
+   * A tab with its original identity can use the out-of-band channel.
    *
    * A local session keeps it too. Nothing an agent does on the desktop needs
    * watching — the user is already there — and typing into a PowerShell prompt
@@ -651,44 +677,48 @@ export class SessionManager {
     // of tab it happens to be. A login that was typed here and has not answered
     // yet counts as "not where the tab was opened" too: which machine is on
     // screen is already ambiguous, and the tab's own host would be a guess.
-    const nested =
-      runtime.info.metadata.endpoint.chain.length > 1 || runtime.candidate !== null;
-    if (runtime.info.kind !== 'ssh' && !nested) return this.exec(id, command, options);
+    const useShell = runtime.info.metadata.endpoint.chain.length > 1 ||
+      runtime.candidate !== null || this.hasMismatchedExecIdentity(runtime);
+    if (runtime.info.kind !== 'ssh' && !useShell) return this.exec(id, command, options);
+    const inputVersion = runtime.inputVersion;
 
     this.options.emit({ type: 'session-focus', id });
-    this.pushDisplay(runtime, `\r\n${DISPLAY_DIM}$ ${displaySafeCommand(command)}${DISPLAY_RESET}\r\n`);
+    const showCommand = () => this.pushDisplay(runtime, `\r\n${DISPLAY_DIM}$ ${displaySafeCommand(command)}${DISPLAY_RESET}\r\n`);
+    if (!useShell) showCommand();
 
     let streamed = false;
-    const result = nested
-      ? await this.runCommandOnCurrentHop(runtime, command, options)
+    const result = useShell
+      ? await this.runCommandOnCurrentHop(runtime, command, showCommand, options)
       : await this.exec(id, command, {
           ...options,
           onData: (chunk) => {
             options?.onData?.(chunk);
             if (chunk) streamed = true;
-            this.pushDisplay(runtime, toDisplayLines(chunk));
+            this.streamCommandOutput(runtime, chunk);
           },
         });
+    if (runtime.closed) return result;
+    this.flushCommandOutput(runtime);
     // A channel that never opened has nothing on screen yet: the reason it
     // failed is the only thing worth showing. A command that ran in the shell
     // streamed its own output; what is left in `stderr` there is the answer to
     // why it did *not* run.
-    if (!streamed && result.stderr.trim()) this.pushDisplay(runtime, toDisplayLines(result.stderr));
+    if (!streamed && result.stderr.trim()) this.pushDisplay(runtime, toDisplayLines(result.stderr.trimEnd()) + '\r\n');
     this.pushDisplay(runtime, `${DISPLAY_DIM}[exit ${result.code ?? '?'}]${DISPLAY_RESET}\r\n`);
-    // The block above was written *over* the line the shell's prompt was on, so
-    // the prompt is now somewhere up the scrollback and the user is left with a
-    // bare cursor: the shell will not paint again until Enter. A window change
-    // makes the shell redraw its own prompt where the cursor is — the same
-    // thing pressing Enter by hand did, minus the keystroke. The repaint guard
-    // is cleared first, because its premise ("the prompt on screen is the one
-    // being repainted") is exactly what the block just invalidated.
-    //
-    // A command typed into the shell needs none of that: no annotation covered
-    // its prompt line, and the shell painted its own prompt afterwards, which
-    // the display already has. Nudging there would paint a second one.
-    if (!nested) {
+    if (!useShell && runtime.inputVersion === inputVersion && !runtime.candidate &&
+        !runtime.altScreen && !runtime.pendingInput && !runtime.awaitingLineBreak &&
+        !looksLikeCredentialPrompt(runtime.tailText)) {
       runtime.repaintGuardUntil = 0;
-      this.nudgeRepaint(runtime, 40);
+      // The exec channel leaves the interactive shell at its original prompt.
+      // Put the prompt back under the command's output without writing to the PTY.
+      if (runtime.injection && !runtime.injection.visible) {
+        runtime.restorePromptAfterProbe = true;
+      } else if (this.injectionSafe(runtime)) {
+        const prompt = stripAnsi(runtime.tailText).split(/[\r\n]/).at(-1) ?? '';
+        this.pushDisplay(runtime, displaySafeCommand(prompt));
+      } else if (!runtime.injection && !runtime.tailText.trim()) {
+        this.nudgeRepaint(runtime, 40);
+      }
     }
     this.emitUpdate(runtime);
     return result;
@@ -712,6 +742,7 @@ export class SessionManager {
   private async runCommandOnCurrentHop(
     runtime: Runtime,
     command: string,
+    onStart: () => void,
     options?: ExecOptions,
   ): Promise<ExecResult> {
     const target = runtime.info.metadata.endpoint.displayName;
@@ -738,12 +769,9 @@ export class SessionManager {
       // is wherever the user left it, which is not the caller's business.
       withWorkingDirectory(command, options?.cwd, 'posix'),
       options?.timeoutMs ?? SHELL_COMMAND_TIMEOUT_MS,
-      { visible: true, signal: options?.signal },
+      { visible: true, signal: options?.signal, onStart },
     );
-    // Nothing was captured and there is no exit status: the line never reached a
-    // shell. Saying so is the only honest answer, because the alternative is
-    // running it on the machine that is still reachable and is the wrong one.
-    if (result.code === null && !result.stdout.trim()) {
+    if (result.stderr.startsWith('session is busy')) {
       return {
         ...result,
         stderr: `not run on ${target}: ${result.stderr || 'the shell did not answer'}`,
@@ -756,7 +784,6 @@ export class SessionManager {
   private shellRefusal(runtime: Runtime): string | undefined {
     if (!runtime.backend?.posixShell) return 'its shell is not a POSIX shell, so no line can be typed into it';
     if (runtime.altScreen) return 'a full-screen program is running in it';
-    if (runtime.injection) return 'the app is already typing into it';
     return undefined;
   }
 
@@ -779,17 +806,17 @@ export class SessionManager {
    * instead of printed. See `buildShellInjection()` / `finishInjection()`.
    *
    * A command an agent runs is the opposite — `visible` — and its output is
-   * shown as it arrives (see `streamInjection()`): the user is watching a
+   * shown as it arrives: the user is watching a
    * machine they are responsible for.
    */
   async execViaShell(
     id: string,
     command: string,
     timeoutMs = 8000,
-    options: { visible?: boolean; signal?: AbortSignal } = {},
+    options: ShellInjectionOptions = {},
   ): Promise<ExecResult> {
     const runtime = this.runtimes.get(id);
-    if (!runtime) {
+    if (!runtime || runtime.closed) {
       return { code: null, stdout: '', stderr: 'session not found', timedOut: false };
     }
     if (options.signal?.aborted) {
@@ -798,52 +825,72 @@ export class SessionManager {
     if (!runtime.backend?.posixShell) {
       return { code: null, stdout: '', stderr: 'shell injection is only supported for POSIX shells', timedOut: false };
     }
-    if (runtime.injection) {
+    if (!options.visible && (runtime.visibleShellWaiters || (runtime.injection && !options.waitForProbeDrain))) {
       return { code: null, stdout: '', stderr: 'another probe is in flight', timedOut: false };
     }
     const inputVersion = runtime.inputVersion;
-    if (!(await this.waitForIdle(runtime, 3000, inputVersion)) ||
-        inputVersion !== runtime.inputVersion || !this.injectionSafe(runtime)) {
-      // `waitForIdle()` polls, so its verdict can be a fifth of a second old —
-      // old enough for the user to have submitted a line in between. Checked
-      // again immediately before the write, because the cost of being wrong is
-      // a login that fails with a password nobody typed.
-      return { code: null, stdout: '', stderr: 'session is busy', timedOut: true };
+    const hop = runtime.info.metadata.endpoint.chain.at(-1);
+    if (options.visible) runtime.visibleShellWaiters += 1;
+    const deadline = nowMs() + 3000;
+    let idle: boolean;
+    try {
+      do {
+        idle = await this.waitForIdle(runtime, deadline, inputVersion, hop, options);
+        // Another command can claim the prompt before this continuation runs.
+      } while (idle && (options.visible || options.waitForProbeDrain) && runtime.injection);
+    } finally {
+      if (options.visible) runtime.visibleShellWaiters -= 1;
+    }
+    if (options.signal?.aborted) return { code: null, stdout: '', stderr: 'interrupted', timedOut: false };
+    if (!idle || inputVersion !== runtime.inputVersion || !this.injectionSafe(runtime) || runtime.candidate ||
+        (!options.visible && runtime.visibleShellWaiters > 0) ||
+        runtime.info.metadata.endpoint.chain.at(-1) !== hop) {
+      // Another waiter can claim the shell before this continuation resumes.
+      const stderr = options.visible
+        ? 'session is busy: the terminal has not returned to an idle shell prompt'
+        : 'session is busy';
+      return { code: null, stdout: '', stderr, timedOut: !options.visible };
     }
 
     const token = randomUUID().replace(/-/g, '').slice(0, 10);
-    const { line, beginMarker, endMarker } = buildShellInjection(token, command);
+    const { line, beginMarker, endMarker } = buildShellInjection(token, command, options.visible);
 
     return new Promise<ExecResult>((resolve) => {
-      const timer = setTimeout(() => {
+      const cancel = (reason: string, timedOut: boolean) => {
         const pending = runtime.injection;
-        runtime.injection = null;
-        if (pending?.drainTimer) clearTimeout(pending.drainTimer);
-        // The line never answered. Whatever the app believed was on screen
-        // cannot be trusted any more: it is exactly this stale prompt that lets
-        // the next attempt type into a login prompt that has no marker output.
-        runtime.tailText = '';
-        runtime.promptText = '';
-        resolve({
-          code: null,
-          stdout: pending ? stripAnsi(pending.buffer) : '',
-          stderr: 'timeout',
-          timedOut: true,
-        });
-        this.emitUpdate(runtime);
-      }, timeoutMs);
+        if (!pending || pending.token !== token || pending.settled) return;
+        if (!pending.visible) {
+          this.interruptHiddenInjection(pending, reason, timedOut);
+          if (timedOut) {
+            pending.timer = setTimeout(() => this.abortInjection(runtime, reason), HIDDEN_TIMEOUT_DRAIN_MS);
+          }
+          return;
+        }
+        const running = pending.visible && pending.started && !pending.buffer.includes(endMarker);
+        this.abortInjection(runtime, reason, timedOut);
+        if (running) {
+          try {
+            runtime.backend?.write('\x03');
+          } catch {
+            // The transport may have closed while the command was running.
+          }
+        }
+      };
+      const timer = setTimeout(() => cancel('timeout', true), timeoutMs);
+      const onAbort = () => cancel('interrupted', false);
 
       runtime.injection = {
         token,
         beginMarker,
         endMarker,
         visible: options.visible === true,
-        shown: 0,
-        command,
         buffer: '',
-        startedAt: nowMs(),
+        started: false,
+        captured: [],
+        recentOutput: '',
         timer,
         settled: false,
+        interrupted: false,
         drained: '',
         drainTimer: null,
         drainDeadline: 0,
@@ -851,37 +898,34 @@ export class SessionManager {
         // again. Recorded here, before the line is typed, so a repaint can be
         // recognised even when it carries no prompt-shaped punctuation.
         promptBefore: promptOnScreen(runtime.tailText),
-        resolve,
-      };
-      // Ctrl-C at the shell: the command stops where it runs, and the line it
-      // was part of goes with it. Waiting for markers that will never arrive
-      // would leave a killed command blocking the tab for its full timeout.
-      options.signal?.addEventListener(
-        'abort',
-        () => {
-          if (runtime.injection?.token !== token) return;
-          runtime.backend?.write('\x03');
-          this.abortInjection(runtime, 'interrupted', false, false);
+        resolve: (result) => {
+          options.signal?.removeEventListener('abort', onAbort);
+          resolve(result);
         },
-        { once: true },
-      );
-      runtime.backend?.write(`${line}\r`);
+      };
+      runtime.tailText = '';
+      runtime.promptAfterCommand = '';
+      runtime.repaintGuardUntil = 0;
+      options.signal?.addEventListener('abort', onAbort, { once: true });
+      try {
+        options.onStart?.();
+        runtime.backend?.write(`${line}\r`);
+      } catch (error) {
+        this.abortInjection(runtime, error instanceof Error ? error.message : String(error), false);
+      }
     });
   }
 
   async probe(id: string): Promise<SessionMetadata | null> {
     const runtime = this.runtimes.get(id);
-    if (!runtime) return null;
-    const depth = runtime.info.metadata.endpoint.chain.length;
-    if (this.needsShellProbe(runtime) && runtime.backend?.posixShell) {
-      // Manual refresh on a nested login: the side channel still answers for the
-      // outer host, so the only way to answer for this one is the shell.
-      runtime.shellProbeAttempts = 0;
-      await this.runShellProbe(runtime, depth, true);
-    } else {
-      await this.runProbe(runtime);
+    if (!runtime || runtime.closed) return null;
+    const hop = runtime.info.metadata.endpoint.chain.at(-1);
+    await this.refreshProbe(runtime);
+    if (runtime.closed) return null;
+    if (runtime.info.metadata.endpoint.chain.at(-1) !== hop) {
+      return { ...runtime.info.metadata, os: { ...runtime.info.metadata.os, probeError: 'terminal location changed during the refresh' } };
     }
-    return runtime.info.metadata;
+    return this.snapshot(runtime).metadata;
   }
 
   /**
@@ -1110,12 +1154,17 @@ export class SessionManager {
     // it is swallowed here instead of turning one prompt into two.
     if (runtime.repaintGuardUntil > nowMs() && isBarePromptRepaint(chunk, runtime.promptText)) {
       runtime.tailText = `${runtime.tailText}${chunk}`.slice(-400);
+      this.wakeShellWaiters(runtime);
       return;
     }
 
+    this.flushCommandOutput(runtime);
     this.appendBuffer(runtime, chunk);
     this.options.emit({ type: 'session-output', id: runtime.info.id, data: chunk });
+    this.trackTerminalOutput(runtime, chunk);
+  }
 
+  private trackTerminalOutput(runtime: Runtime, chunk: string): void {
     if (chunk.includes('\x1b[?1049h')) runtime.altScreen = true;
     if (chunk.includes('\x1b[?1049l')) runtime.altScreen = false;
     runtime.tailText = `${runtime.tailText}${chunk}`.slice(-400);
@@ -1123,9 +1172,15 @@ export class SessionManager {
     // before a prompt can be considered fresh. Bracketed-paste enable also
     // identifies readline returning to its prompt, including with echo off.
     if (chunk.includes('\n') || chunk.includes('\x1b[?2004h')) runtime.awaitingLineBreak = false;
-    // The banner and the final prompt often arrive in the same network packet.
-    if (LOGIN_SIGNATURE.test(chunk)) runtime.loginSignalAt = nowMs();
-    this.trackPrompt(runtime);
+    // The banner and prompt may share a packet, or the banner's keyword may
+    // be split across packets.
+    const loginText = runtime.loginTail + chunk;
+    const login = LOGIN_SIGNATURE.exec(loginText);
+    if (login && login.index + login[0].length > runtime.loginTail.length) runtime.loginSignalAt = nowMs();
+    runtime.loginTail = loginText.slice(-64);
+    const readsPrompt = !runtime.awaitingLineBreak && !runtime.altScreen;
+    const prompt = readsPrompt ? promptIdentity(runtime.tailText) : null;
+    if (readsPrompt) this.trackPrompt(runtime, prompt);
     // The prompt on screen may be a password prompt: noticed before anything
     // else reads the output, so a saved answer can be offered while it waits.
     runtime.credential.onOutput();
@@ -1136,9 +1191,10 @@ export class SessionManager {
 
     if (this.options.getSettings().probe.nestedDetection) {
       const signals = runtime.detector.feedOutput(chunk);
-      if (signals.length > 0) this.applySignals(runtime, signals);
+      if (signals.length > 0) this.applySignals(runtime, signals, prompt);
     }
     this.scheduleCwdRefresh(runtime);
+    this.wakeShellWaiters(runtime);
   }
 
   private handleInjectionData(runtime: Runtime, chunk: string): void {
@@ -1158,40 +1214,64 @@ export class SessionManager {
       return;
     }
 
+    const recentOutput = pending.recentOutput + chunk;
+    pending.recentOutput = recentOutput.slice(-512);
     pending.buffer += chunk;
+    if (!pending.started) {
+      const begin = pending.buffer.indexOf(pending.beginMarker);
+      if (begin >= 0) {
+        pending.started = true;
+        pending.buffer = pending.buffer.slice(begin + pending.beginMarker.length);
+      }
+    }
+    const endIndex = pending.started ? pending.buffer.indexOf(pending.endMarker) : -1;
     // The shell under the line is going away — `exit` from a nested login, a
     // dropped connection. The markers will never arrive, and waiting for the
     // timeout would freeze the terminal and then throw this output away.
-    if (looksLikeSessionEnd(pending.buffer)) {
-      this.abortInjection(runtime, 'the session ended', true);
+    const departure = endIndex < 0 ? sessionEndOutput(recentOutput) : undefined;
+    if (departure) {
+      this.abortInjection(runtime, 'the session ended');
+      this.handleData(runtime, /^[\r\n]/.test(departure) ? departure : '\r\n' + departure);
       return;
     }
-    // A command the user is meant to watch says what it is doing as it does it;
-    // a probe's capture stays invisible until it is over.
-    if (pending.visible) this.streamInjection(runtime, pending);
-    const endIndex = pending.buffer.indexOf(pending.endMarker);
     if (endIndex < 0) {
+      const lastLineBreak = Math.max(recentOutput.lastIndexOf('\r'), recentOutput.lastIndexOf('\n'));
+      const lastLine = recentOutput.slice(lastLineBreak + 1);
       // The line landed on a prompt that reads its answer from this tty — an
       // `ssh` password, a host-key confirmation, a passphrase. The markers are
       // never going to come, and a retry would answer that prompt again, so the
       // probe lets go at once and forgets what it thought was on screen.
-      if (looksLikeCredentialPrompt(pending.buffer)) {
+      if (looksLikeCredentialPrompt(recentOutput)) {
         this.abortInjection(runtime, 'the line was read by a login prompt');
+        this.handleData(runtime, '\r\n' + lastLine);
+      } else if (!pending.visible && pending.interrupted && lastLineBreak >= 0 &&
+          (promptIdentity(lastLine) || (pending.promptBefore && promptOnScreen(lastLine) === pending.promptBefore))) {
+        // Ctrl-C can return a prompt without running the rest of the wrapper.
+        this.abortInjection(runtime, 'interrupted');
+        this.handleData(runtime, '\r\n' + lastLine);
+      } else if (pending.started) {
+        // Keep only enough bytes to recognise a marker split across packets.
+        const searchFrom = Math.max(0, pending.buffer.length - pending.endMarker.length + 1);
+        const possibleMarker = pending.buffer.indexOf(pending.endMarker[0]!, searchFrom);
+        this.captureInjectionOutput(runtime, pending, possibleMarker < 0 ? pending.buffer.length : possibleMarker);
       }
       return;
     }
-    const codeStart = endIndex + pending.endMarker.length + 1;
+    const separator = endIndex + pending.endMarker.length;
+    if (pending.buffer[separator] !== ':') return;
+    const codeStart = separator + 1;
     const codeEnd = pending.buffer.indexOf('\n', codeStart);
-    const rawCode = codeEnd < 0 ? pending.buffer.slice(codeStart) : pending.buffer.slice(codeStart, codeEnd);
-    const beginIndex = pending.buffer.indexOf(pending.beginMarker);
-    const start = beginIndex < 0 ? 0 : beginIndex + pending.beginMarker.length;
-    const captured = beginIndex < 0 ? '' : pending.buffer.slice(start, endIndex);
+    if (codeEnd < 0) return;
+    const rawCode = pending.buffer.slice(codeStart, codeEnd);
+    const captured = pending.captured.join('') + pending.buffer.slice(0, endIndex);
     const code = Number.parseInt(rawCode.trim(), 10);
-    const remainder = codeEnd < 0 ? '' : pending.buffer.slice(codeEnd + 1);
+    const remainder = pending.buffer.slice(codeEnd + 1);
 
+    this.captureInjectionOutput(runtime, pending, endIndex);
     clearTimeout(pending.timer);
     pending.settled = true;
     pending.buffer = '';
+    pending.captured = [];
     pending.drained = remainder;
     pending.drainDeadline = nowMs() + INJECTION_DRAIN_MAX_MS;
     pending.resolve({
@@ -1202,7 +1282,8 @@ export class SessionManager {
     });
     // The answer is in, but the display stays quiet for a moment: what follows
     // the end marker is the shell repainting the prompt that is already there.
-    if (pending.visible) this.armVisibleFinish(runtime, pending);
+    if (pending.interrupted) this.finishInjection(runtime, pending);
+    else if (pending.visible) this.armVisibleFinish(runtime, pending);
     else this.armInjectionDrain(runtime, pending);
   }
 
@@ -1216,29 +1297,20 @@ export class SessionManager {
    * never inside the block.
    */
   private armVisibleFinish(runtime: Runtime, pending: PendingInjection): void {
-    if (pending.drainTimer) clearTimeout(pending.drainTimer);
+    if (pending.drainTimer) return;
     pending.drainTimer = setTimeout(() => this.finishInjection(runtime, pending), 0);
   }
 
   /**
-   * Puts what a *visible* injection has produced on screen so far.
-   *
-   * Only the span between the markers is output: the echoed line before the
-   * begin marker and the end marker itself are the app's own noise, and half a
-   * marker arriving in one chunk is not output either — so the last few
-   * characters are held back until the marker is either found or the line is
-   * given up on.
+   * Collects complete output chunks without rescanning earlier output on
+   * every SSH packet.
    */
-  private streamInjection(runtime: Runtime, pending: PendingInjection): void {
-    const begin = pending.buffer.indexOf(pending.beginMarker);
-    if (begin < 0) return;
-    const from = begin + pending.beginMarker.length;
-    const end = pending.buffer.indexOf(pending.endMarker, from);
-    const until = end >= 0 ? end : Math.max(from, pending.buffer.length - pending.endMarker.length);
-    if (until - from <= pending.shown) return;
-    const fresh = pending.buffer.slice(from + pending.shown, until);
-    pending.shown = until - from;
-    if (fresh) this.pushDisplay(runtime, toDisplayLines(fresh));
+  private captureInjectionOutput(runtime: Runtime, pending: PendingInjection, length: number): void {
+    if (length <= 0) return;
+    const output = pending.buffer.slice(0, length);
+    pending.buffer = pending.buffer.slice(length);
+    pending.captured.push(output);
+    if (pending.visible) this.streamCommandOutput(runtime, output);
   }
 
   /**
@@ -1286,17 +1358,33 @@ export class SessionManager {
     runtime.injection = null;
     const drained = pending.drained;
     pending.drained = '';
+    const restorePrompt = runtime.restorePromptAfterProbe;
+    runtime.restorePromptAfterProbe = false;
+    if (pending.visible || pending.interrupted || restorePrompt) {
+      // The first prompt after a watched command is new output. Pass it through
+      // the normal terminal path, including when it arrives in a later packet.
+      if (pending.visible) runtime.promptAfterCommand = pending.promptBefore;
+      if (drained) this.handleData(runtime, drained);
+      else this.wakeShellWaiters(runtime);
+      if (restorePrompt && drained && looksLikePromptTail(runtime.tailText)) {
+        runtime.promptText = promptOnScreen(runtime.tailText);
+        runtime.repaintGuardUntil = nowMs() + INJECTION_REPAINT_GUARD_MS;
+      }
+      this.emitUpdate(runtime);
+      return;
+    }
     if (drained) {
-      runtime.tailText = `${runtime.tailText}${drained}`.slice(-400);
-      // A probe's tail is normally the prompt it already showed, so a block that
-      // is nothing but repaints is dropped. A visible command has shown nothing
-      // of the sort: its prompt is new to the screen, and it is what the user is
-      // waiting for.
-      const text = pending.visible ? drained : injectionTailToDisplay(drained, pending.promptBefore);
+      const text = injectionTailToDisplay(drained, pending.promptBefore);
       if (text) {
         this.appendBuffer(runtime, text);
         this.options.emit({ type: 'session-output', id: runtime.info.id, data: text });
+        if (sessionEndOutput(drained)) {
+          this.trackTerminalOutput(runtime, drained);
+          this.emitUpdate(runtime);
+          return;
+        }
       }
+      runtime.tailText = drained.slice(-400);
     }
     // Keep watching for a while: a shell that is slow to paint its prompt can
     // still repaint the one that is already there.
@@ -1306,6 +1394,13 @@ export class SessionManager {
     // A metadata probe may have held the shell when the cwd timer fired.
     // The input revision keeps a cwd probe from scheduling another copy of itself.
     this.scheduleCwdRefresh(runtime);
+    this.wakeShellWaiters(runtime);
+  }
+
+  private interruptHiddenInjection(pending: PendingInjection, reason: string, timedOut: boolean): void {
+    if (pending.interrupted) return;
+    pending.interrupted = true;
+    pending.resolve({ code: null, stdout: '', stderr: reason, timedOut });
   }
 
   /**
@@ -1318,7 +1413,7 @@ export class SessionManager {
    * screen any more, and judging the shell idle from that is exactly what makes
    * the next attempt type into a password prompt.
    */
-  private abortInjection(runtime: Runtime, reason: string, flush = false, timedOut = true): void {
+  private abortInjection(runtime: Runtime, reason: string, timedOut = true): void {
     const pending = runtime.injection;
     if (!pending) return;
     runtime.injection = null;
@@ -1329,27 +1424,23 @@ export class SessionManager {
     runtime.tailText = '';
     runtime.promptText = '';
     runtime.repaintGuardUntil = 0;
+    runtime.restorePromptAfterProbe = false;
+    runtime.promptAfterCommand = '';
 
-    // A session that ended under the injection took real output down with it.
-    // That output is put on screen before the line is dropped; the rest of the
-    // capture is the app's own typed line and stays out of the display.
-    if (flush) {
-      const visible = injectionCaptureToDisplay(pending.buffer);
-      if (visible) {
-        const block = `\r\n${visible}`;
-        runtime.tailText = block.slice(-400);
-        this.appendBuffer(runtime, block);
-        this.options.emit({ type: 'session-output', id: runtime.info.id, data: block });
-      }
+    const end = pending.started ? pending.buffer.indexOf(pending.endMarker) : -1;
+    const tail = end < 0 ? pending.buffer : pending.buffer.slice(0, end);
+    if (pending.visible && pending.started) {
+      this.streamCommandOutput(runtime, tail);
     }
 
     pending.resolve({
       code: null,
-      stdout: stripAnsi(pending.buffer),
+      stdout: pending.started ? stripAnsi(pending.captured.join('') + tail) : '',
       stderr: reason,
       timedOut,
     });
-    this.emitUpdate(runtime);
+    if (!runtime.closed) this.emitUpdate(runtime);
+    this.wakeShellWaiters(runtime);
   }
 
   /**
@@ -1365,7 +1456,26 @@ export class SessionManager {
     if (!text) return;
     this.appendBuffer(runtime, text);
     this.options.emit({ type: 'session-output', id: runtime.info.id, data: text });
-    runtime.lastOutputAt = nowMs();
+  }
+
+  /** Coalesce bursts before sending them to the renderer and WebSocket clients. */
+  private streamCommandOutput(runtime: Runtime, chunk: string): void {
+    if (!chunk || runtime.closed) return;
+    runtime.commandOutput += chunk;
+    if (runtime.commandOutput.length >= COMMAND_OUTPUT_BATCH_SIZE) {
+      this.flushCommandOutput(runtime);
+    } else {
+      runtime.commandOutputTimer ??= setTimeout(() => this.flushCommandOutput(runtime), COMMAND_OUTPUT_BATCH_MS);
+    }
+  }
+
+  private flushCommandOutput(runtime: Runtime): void {
+    if (runtime.commandOutputTimer) clearTimeout(runtime.commandOutputTimer);
+    runtime.commandOutputTimer = null;
+    const output = runtime.commandOutput;
+    runtime.commandOutput = '';
+    const start = output.startsWith('\n') && runtime.buffer.endsWith('\r') ? 1 : 0;
+    this.pushDisplay(runtime, output.slice(0, start) + toDisplayLines(output.slice(start)));
   }
 
   private appendBuffer(runtime: Runtime, chunk: string): void {
@@ -1388,7 +1498,9 @@ export class SessionManager {
       return;
     }
 
+    this.flushCommandOutput(runtime);
     runtime.closed = true;
+    this.wakeShellWaiters(runtime);
     this.cancelCwdRefresh(runtime);
     runtime.info.status = code === 0 || code === null ? 'exited' : 'error';
     runtime.info.exitCode = code;
@@ -1396,12 +1508,8 @@ export class SessionManager {
     runtime.loginCommandsPending.length = 0;
     runtime.credential.reset();
     if (runtime.timer) clearTimeout(runtime.timer);
-    if (runtime.shellProbeTimer) clearTimeout(runtime.shellProbeTimer);
-    if (runtime.injection) {
-      clearTimeout(runtime.injection.timer);
-      if (runtime.injection.drainTimer) clearTimeout(runtime.injection.drainTimer);
-      runtime.injection = null;
-    }
+    this.invalidateProbe(runtime);
+    this.abortInjection(runtime, 'the session ended', false);
 
     // A session that never connected (bad credentials, unreachable host, bad
     // key file) keeps its tab open so the reason stays visible in the UI and in
@@ -1436,8 +1544,13 @@ export class SessionManager {
    * that never opened, `Ctrl-C` — drops the candidate and leaves the chain
    * describing the place the user is still standing on.
    */
-  private applySignals(runtime: Runtime, signals: NestedSignal[]): void {
+  private applySignals(
+    runtime: Runtime,
+    signals: NestedSignal[],
+    prompt: ReturnType<typeof promptIdentity> = null,
+  ): void {
     const chain = runtime.info.metadata.endpoint.chain;
+    const previousHop = chain.at(-1);
     let changed = false;
     let machineChanged = false;
     let arrivingBanner = '';
@@ -1447,6 +1560,8 @@ export class SessionManager {
         // Not a hop yet: the line was submitted, the login has not answered.
         runtime.candidate = signal.hop;
         runtime.bannerText = '';
+        runtime.loginSignalAt = 0;
+        runtime.loginTail = '';
       } else if (signal.type === 'escalation') {
         // What the machine may want a password for next: `sudo` asks about the
         // account already here, `su` about the one it switches to. Every
@@ -1470,6 +1585,11 @@ export class SessionManager {
         // hop; the rest describe the hop that is already gone.
         if (this.reportIsCounted(runtime, signal)) continue;
         const leaving = chain[chain.length - 1];
+        if (signal.host && leaving) {
+          const host = signal.host;
+          const names = [leaving.access?.host, leaving.host, leaving.hostname, ...(leaving.identity?.ips ?? [])];
+          if (names.some(Boolean) && !names.some((name) => name && namesAgree(name, host))) continue;
+        }
         const update = popHop(chain);
         if (!update.changed) continue;
         this.noteDeparture(runtime, leaving);
@@ -1478,6 +1598,8 @@ export class SessionManager {
         runtime.info.metadata.endpoint.source = chain.length > 1 ? 'nested' : 'session';
       } else if (signal.type === 'title') {
         runtime.info.metadata.extra['terminal.title'] = signal.label;
+        if (runtime.altScreen || (prompt && (!signal.host || !namesAgree(prompt.hostname, signal.host) ||
+            (signal.username && prompt.username !== signal.username)))) continue;
         // The shell of the machine that was dialed is painting a title: the
         // candidate is where the user is.
         if (runtime.candidate && this.titleConfirms(runtime, signal)) {
@@ -1487,7 +1609,8 @@ export class SessionManager {
             hostname: signal.host,
             username: signal.username,
           });
-          runtime.candidate = null;
+          this.dropCandidate(runtime);
+          this.noteEntry(runtime);
           runtime.credential.onLanded();
           changed = changed || update.changed;
           if (update.machineChanged) machineChanged = true;
@@ -1498,6 +1621,15 @@ export class SessionManager {
         // An unrelated title is not permission to relabel the parent while a
         // login is still waiting for confirmation.
         if (runtime.candidate) continue;
+        const current = chain.at(-1);
+        const hostname = current?.hostname;
+        if (signal.username && signal.host && hostname &&
+            (namesAgree(hostname, signal.host)
+              ? current?.identity?.user && current.identity.user !== signal.username
+              : this.recentLogin(runtime))) {
+          this.applyPromptIdentity(runtime, signal.username, signal.host, 'osc-title');
+          continue;
+        }
         const update = adoptTitle(chain, signal);
         changed = changed || update.changed;
         // A shell paints its title when it is ready for input, and a login is the
@@ -1516,13 +1648,14 @@ export class SessionManager {
       this.emitUpdate(runtime);
       return;
     }
-    if (machineChanged) this.forgetHostData(runtime);
+    const moved = chain.at(-1) !== previousHop;
+    if (machineChanged || moved) this.forgetHostData(runtime);
     this.recomputeEndpoint(runtime);
     if (arrivingBanner) this.collectBanner(runtime, arrivingBanner);
     this.emitMetadata(runtime);
     // A nested login means the side channel no longer describes where the user
     // is: ask the shell itself, once, without them noticing.
-    if (machineChanged) this.scheduleShellProbe(runtime);
+    if (machineChanged || moved) this.scheduleProbe(runtime, SHELL_PROBE_DELAY_MS);
   }
 
   /**
@@ -1534,11 +1667,16 @@ export class SessionManager {
   private titleConfirms(runtime: Runtime, signal: { host?: string; username?: string }): boolean {
     if (!runtime.candidate || !signal.host) return false;
     const current = runtime.info.metadata.endpoint.chain.at(-1);
-    const mappedLogin = runtime.loginSignalAt > 0 && nowMs() - runtime.loginSignalAt < LOGIN_SIGNAL_TTL_MS &&
+    if (runtime.candidate.sameHost &&
+        (!signal.username || (current?.hostname && !namesAgree(current.hostname, signal.host)))) {
+      return false;
+    }
+    const mappedLogin = this.recentLogin(runtime) &&
       !runtime.candidate.sameHost && signal.username &&
       (!current?.hostname || !namesAgree(current.hostname, signal.host)) &&
       ['ssh', 'mosh', 'telnet'].includes(runtime.candidate.access?.method ?? '');
     if (mappedLogin) return true;
+    if (!runtime.candidate.sameHost && current?.hostname && namesAgree(current.hostname, signal.host)) return false;
     return candidateMatches(runtime.candidate, {
       username: signal.username ?? runtime.candidate.username ?? '',
       hostname: signal.host,
@@ -1551,8 +1689,7 @@ export class SessionManager {
     const last = runtime.lastDeparture;
     if (!last) return false;
     const since = nowMs() - last.at;
-    if (since < POP_EPISODE_MS) return true;
-    if (!signal.host) return false;
+    if (!signal.host) return since < POP_EPISODE_MS;
     // A late copy names the machine the user just left; the hop being stood on
     // now is described by other reports, if there is one.
     const names = [last.host, last.hostname].filter((name): name is string => Boolean(name));
@@ -1563,6 +1700,12 @@ export class SessionManager {
   private noteDeparture(runtime: Runtime, hop: SessionHop | undefined): void {
     if (!hop) return;
     runtime.lastDeparture = { at: nowMs(), host: hop.host, hostname: hop.hostname };
+    runtime.detector.leftHop();
+  }
+
+  private noteEntry(runtime: Runtime): void {
+    runtime.lastDeparture = null;
+    runtime.detector.enteredHop();
   }
 
   /**
@@ -1572,14 +1715,17 @@ export class SessionManager {
    */
   private dropCandidate(runtime: Runtime): void {
     runtime.candidate = null;
+    runtime.loginSignalAt = 0;
+    runtime.loginTail = '';
+  }
+
+  private recentLogin(runtime: Runtime): boolean {
+    return runtime.loginSignalAt > 0 && nowMs() - runtime.loginSignalAt < LOGIN_SIGNAL_TTL_MS;
   }
 
   /**
-   * Drops everything learned about the machine the session just left.
-   *
-   * What the probe and the banner said describes the outer host from now on, and
-   * showing it for the inner one is worse than showing nothing. A hop that only
-   * changed the user keeps all of it, because the machine did not change.
+   * Invalidates the previous shell's probe and banner. Each hop keeps its own
+   * identity so returning to an earlier shell can restore its known facts.
    */
   private forgetHostData(runtime: Runtime): void {
     runtime.info.metadata.os = {};
@@ -1588,12 +1734,10 @@ export class SessionManager {
     runtime.info.probe.channel = undefined;
     delete runtime.info.metadata.extra['probe.via'];
     runtime.bannerText = '';
-    runtime.shellProbeDepth = 0;
-    runtime.shellProbeAttempts = 0;
-    if (runtime.shellProbeTimer) {
-      clearTimeout(runtime.shellProbeTimer);
-      runtime.shellProbeTimer = null;
+    for (const key of Object.keys(runtime.info.metadata.extra)) {
+      if (key.startsWith('banner.')) delete runtime.info.metadata.extra[key];
     }
+    this.invalidateProbe(runtime);
   }
 
   /** Mirrors the top of the chain onto the endpoint the panel reads. */
@@ -1612,6 +1756,8 @@ export class SessionManager {
       runtime.info.metadata.os = { ...facts, ips: facts.ips?.slice() };
       runtime.info.probe.lastAt = facts.probedAt;
       if (source === 'shell') runtime.info.probe.channel = 'shell';
+    } else if (endpoint.chain.length > 1) {
+      runtime.info.metadata.os = {};
     }
     endpoint.source = endpoint.chain.length > 1 ? 'nested' :
       identity?.source === 'probe' || identity?.source === 'shell' ? 'probe' :
@@ -1649,25 +1795,40 @@ export class SessionManager {
    * itself, a paste the detector split, a keystroke lost in an injection — still
    * shows up through the second rule.
    */
-  private trackPrompt(runtime: Runtime): void {
-    const identity = promptIdentity(runtime.tailText);
-    if (!identity) return;
-    const label = `${identity.username}@${identity.hostname}`;
-
-    if (label === runtime.promptLabel) {
-      // Same prompt again: nothing moved. A move that was typed and never
-      // confirmed is exactly what this describes.
+  private trackPrompt(runtime: Runtime, identity: ReturnType<typeof promptIdentity>): void {
+    if (!identity) {
+      const candidate = runtime.candidate;
+      if (candidate && !candidate.sameHost && this.recentLogin(runtime) &&
+          /^[$#%>]$/.test(promptOnScreen(runtime.tailText))) {
+        const banner = runtime.bannerText;
+        commitHop(runtime.info.metadata.endpoint.chain, candidate, { source: 'prompt' });
+        this.dropCandidate(runtime);
+        this.noteEntry(runtime);
+        this.forgetHostData(runtime);
+        this.recomputeEndpoint(runtime);
+        this.collectBanner(runtime, banner);
+        runtime.credential.onLanded();
+        this.emitMetadata(runtime);
+        this.scheduleProbe(runtime, SHELL_PROBE_DELAY_MS);
+      }
+      return;
+    }
+    const chain = runtime.info.metadata.endpoint.chain;
+    const hop = chain.at(-1);
+    const firstPrompt = !runtime.hasObservedPrompt;
+    runtime.hasObservedPrompt = true;
+    // A generic parent prompt may have followed a logout. Compare with the
+    // active hop rather than the last prompt that happened to name an account.
+    if (!firstPrompt && hop?.hostname && namesAgree(hop.hostname, identity.hostname) &&
+        hop.username === identity.username) {
       if (runtime.candidate) this.dropCandidate(runtime);
       return;
     }
 
-    const firstPrompt = runtime.promptLabel === '';
-    runtime.promptLabel = label;
-    if (firstPrompt) {
+    if (firstPrompt && chain.length === 1) {
       if (runtime.candidate) {
         this.applyPromptIdentity(runtime, identity.username, identity.hostname);
       } else {
-        const hop = runtime.info.metadata.endpoint.chain.at(-1);
         if (hop) {
           // The first prompt can name the asset behind an SSO gateway. It is
           // the first observed shell, not proof of an additional nested login.
@@ -1677,7 +1838,7 @@ export class SessionManager {
           recordHostIdentity(hop, { hostname: identity.hostname, user: identity.username }, 'prompt');
           this.recomputeEndpoint(runtime);
           this.emitMetadata(runtime);
-          if (this.needsShellProbe(runtime)) this.scheduleShellProbe(runtime);
+          if (this.needsShellProbe(runtime)) this.scheduleProbe(runtime, SHELL_PROBE_DELAY_MS);
         }
       }
       runtime.loginSignalAt = 0;
@@ -1706,30 +1867,38 @@ export class SessionManager {
    * consequence: a move that changes machine throws away what the probe learned
    * about the one just left and asks the new one, once, in the background.
    */
-  private applyPromptIdentity(runtime: Runtime, username: string, hostname: string): void {
+  private applyPromptIdentity(
+    runtime: Runtime, username: string, hostname: string, source: 'prompt' | 'osc-title' = 'prompt',
+  ): void {
     if (!this.options.getSettings().probe.nestedDetection) return;
-    const loggedIn = runtime.loginSignalAt > 0 && nowMs() - runtime.loginSignalAt < LOGIN_SIGNAL_TTL_MS;
-    const arrivingBanner = runtime.candidate ? runtime.bannerText : '';
+    const loggedIn = this.recentLogin(runtime);
+    const arrivingBanner = runtime.candidate || loggedIn ? runtime.bannerText : '';
+    const chain = runtime.info.metadata.endpoint.chain;
+    const previousHop = chain.at(-1);
     const update = adoptPrompt(
-      runtime.info.metadata.endpoint.chain,
+      chain,
       { username, hostname, at: nowMs(), ttlMs: LOGIN_SIGNAL_TTL_MS },
-      { loggedIn, candidate: runtime.candidate },
+      { loggedIn, candidate: runtime.candidate, source },
     );
     if (update.move === 'none') return;
-    if (update.move === 'entered' || update.move === 'cancelled') runtime.candidate = null;
+    if (update.move === 'back') this.noteDeparture(runtime, previousHop);
+    if (update.move === 'entered' || update.move === 'switched' || update.move === 'moved') this.noteEntry(runtime);
+    if (update.move === 'entered' || update.move === 'cancelled') this.dropCandidate(runtime);
     if (loggedIn) runtime.loginSignalAt = 0;
-    if (update.machineChanged) {
+    if (update.machineChanged || update.move === 'entered' || update.move === 'switched' || update.move === 'back') {
       this.forgetHostData(runtime);
       runtime.info.metadata.endpoint.source = 'nested';
       runtime.info.metadata.extra['nested.at'] = String(nowMs());
     }
     this.recomputeEndpoint(runtime);
-    if (update.move === 'entered' && arrivingBanner) this.collectBanner(runtime, arrivingBanner);
+    if ((update.move === 'entered' || update.move === 'moved') && arrivingBanner) this.collectBanner(runtime, arrivingBanner);
     // A login that just landed is the one moment a typed password can be known
     // to be the right one: this is where keeping it gets asked.
     runtime.credential.onLanded();
     this.emitMetadata(runtime);
-    if (update.machineChanged) this.scheduleShellProbe(runtime);
+    if (update.machineChanged || update.move === 'entered' || update.move === 'switched' || update.move === 'back') {
+      this.scheduleProbe(runtime, SHELL_PROBE_DELAY_MS);
+    }
   }
 
   /**
@@ -1742,9 +1911,9 @@ export class SessionManager {
    */
   private collectBanner(runtime: Runtime, chunk: string): void {
     runtime.bannerText = `${runtime.bannerText}${chunk}`.slice(-8000);
-    if (runtime.promptLabel && LOGIN_SIGNATURE.test(chunk)) runtime.loginSignalAt = nowMs();
     // Until the login lands, its MOTD belongs to the candidate, not the parent.
     if (runtime.candidate) return;
+    if (this.recentLogin(runtime) && runtime.hasObservedPrompt && !promptIdentity(runtime.tailText)) return;
     if (!BANNER_HINT.test(chunk)) return;
 
     const facts = parseLoginBanner(runtime.bannerText);
@@ -1762,167 +1931,145 @@ export class SessionManager {
     this.emitMetadata(runtime);
   }
 
-  /**
-   * Asks the shell on the current host, invisibly.
-   *
-   * The side channel still points at the outer machine, so the inner one can
-   * only be asked by typing there. Everything about that is arranged so the user
-   * never notices: one line per hop, never while a line is half-typed, never in
-   * a full-screen program, echo and prompt repaint swallowed, and the line
-   * removes its own history entry.
-   */
-  private scheduleShellProbe(runtime: Runtime, delayMs = SHELL_PROBE_DELAY_MS): void {
-    const depth = runtime.info.metadata.endpoint.chain.length;
-    if (runtime.closed || (depth <= 1 && !this.needsShellProbe(runtime))) return;
-    if (runtime.shellProbeDepth >= depth) return;
-    if (runtime.shellProbeTimer) {
-      // A timer armed for an older hop wakes up, notices the chain moved on and
-      // returns — leaving the hop the user is on without a probe for the rest of
-      // the session. Re-arm it for the hop that is current now.
-      if (runtime.shellProbeTimerDepth === depth) return;
-      clearTimeout(runtime.shellProbeTimer);
-      runtime.shellProbeTimer = null;
-    }
-    runtime.shellProbeTimerDepth = depth;
-    runtime.shellProbeTimer = setTimeout(() => {
-      runtime.shellProbeTimer = null;
-      if (runtime.closed || !runtime.backend?.posixShell) return;
-      void this.runShellProbe(runtime, depth);
-    }, Math.max(200, delayMs));
-  }
-
-  private async runShellProbe(runtime: Runtime, depth: number, force = false): Promise<void> {
-    if (runtime.closed || runtime.altScreen) return;
-    if (runtime.info.metadata.endpoint.chain.length !== depth) return;
-    if (!runtime.backend?.posixShell) return;
-    // Another line is already in the shell, or the user has a half-typed command
-    // on screen: wait for a better moment instead of typing over them. Giving up
-    // here instead of retrying is what left a hop unprobed for good.
-    if (runtime.injection || (!force && runtime.pendingInput.trim().length > 0)) {
-      this.retryShellProbe(runtime, depth);
-      return;
-    }
-
-    const hop = runtime.info.metadata.endpoint.chain.at(-1);
-    const result = await this.execViaShell(runtime.info.id, posixProbeScript(), 8000);
-    if (runtime.closed || runtime.info.metadata.endpoint.chain.at(-1) !== hop || runtime.candidate) return;
-    const info = result.timedOut || !result.stdout ? {} : parseProbeOutput(result.stdout);
-    if (!probeLooksValid(info)) {
-      // Busy shell, no prompt to speak of, no answer in time: the banner already
-      // said what it could, and there are a few more tries.
-      this.retryShellProbe(runtime, depth);
-      return;
-    }
-
-    runtime.shellProbeDepth = depth;
-    runtime.shellProbeAttempts = 0;
-    runtime.info.metadata.os = { ...info };
-    runtime.info.metadata.extra['probe.via'] = 'shell';
-    this.adoptCurrentAddress(runtime, 'shell');
-    runtime.info.probe.channel = 'shell';
-    runtime.info.probe.lastAt = info.probedAt;
-    runtime.info.probe.lastError = undefined;
-    this.emitMetadata(runtime);
-  }
-
-  private retryShellProbe(runtime: Runtime, depth: number): void {
-    if (runtime.closed || runtime.info.metadata.endpoint.chain.length !== depth) return;
-    runtime.shellProbeAttempts += 1;
-    if (runtime.shellProbeAttempts > SHELL_PROBE_MAX_TOTAL) return;
-    // Quick retries first. Someone actively working in the shell gets asked again
-    // later instead — and a shell that cannot answer at all is not typed to
-    // forever, which is the one thing a probe must never do.
-    const delay =
-      runtime.shellProbeAttempts <= SHELL_PROBE_MAX_ATTEMPTS
-        ? SHELL_PROBE_RETRY_MS * runtime.shellProbeAttempts
-        : SHELL_PROBE_SLOW_RETRY_MS;
-    this.scheduleShellProbe(runtime, delay);
+  /** Invalidate results before a different shell can become active. */
+  private invalidateProbe(runtime: Runtime): void {
+    if (runtime.timer) clearTimeout(runtime.timer);
+    runtime.timer = null;
+    const previous = runtime.probeRun;
+    runtime.probeRun = null;
+    previous?.controller.abort();
+    runtime.info.probe.running = false;
+    runtime.probeFailures = 0;
   }
 
   private scheduleProbe(runtime: Runtime, delayMs: number): void {
     if (runtime.timer) clearTimeout(runtime.timer);
-    const settings = this.options.getSettings();
-    runtime.info.probe.enabled = settings.probe.enabled;
-    runtime.info.probe.intervalMs = settings.probe.intervalMs;
-    if (!settings.probe.enabled) return;
+    if (runtime.closed || !runtime.info.probe.enabled) return;
     runtime.timer = setTimeout(() => {
-      void this.runProbe(runtime).finally(() => {
-        if (runtime.closed) return;
-        // A session that just started may still be booting (WSL especially), so
-        // the first failures are retried quickly instead of waiting a full round.
-        const retry = runtime.probeFailures > 0 && runtime.probeFailures < 4;
-        const nextDelay = retry
-          ? Math.min(15_000, 2_000 * runtime.probeFailures)
-          : this.options.getSettings().probe.intervalMs;
-        this.scheduleProbe(runtime, nextDelay);
-      });
+      runtime.timer = null;
+      void this.refreshProbe(runtime);
     }, Math.max(200, delayMs));
   }
 
-  private async runProbe(runtime: Runtime): Promise<void> {
-    if (runtime.probeBusy || runtime.closed || !runtime.info.probe.enabled) return;
-    if (!runtime.backend) return;
-    if (this.needsShellProbe(runtime)) {
-      // The side channel still points at the outer host. Answering from it would
-      // label the machine the user is on with another machine's data, so the
-      // shell is asked instead — but only until it has answered once, because a
-      // line typed into the user's shell is a probe, and two are noise.
-      runtime.info.probe.lastError = 'the side channel points at the outer host';
-      this.scheduleShellProbe(runtime, 500);
+  /** Manual and automatic refreshes join the same request for the active hop. */
+  private refreshProbe(runtime: Runtime): Promise<void> {
+    if (runtime.probeRun) return runtime.probeRun.promise;
+    if (runtime.timer) clearTimeout(runtime.timer);
+    runtime.timer = null;
+    const hop = runtime.info.metadata.endpoint.chain.at(-1);
+    const controller = new AbortController();
+    const isCurrent = () => !runtime.closed && !controller.signal.aborted &&
+      runtime.info.metadata.endpoint.chain.at(-1) === hop;
+    runtime.info.probe.running = true;
+    const promise = this.runProbe(runtime, hop, controller.signal, isCurrent).catch((error: unknown) => {
+      if (isCurrent()) this.probeFailed(runtime, error instanceof Error ? error.message : String(error));
+    }).finally(() => {
+      if (!isCurrent() || runtime.probeRun?.controller !== controller) return;
+      runtime.probeRun = null;
+      runtime.info.probe.running = false;
+      this.emitMetadata(runtime);
+      if (!runtime.info.probe.enabled) return;
+      if (this.needsShellProbe(runtime)) {
+        if (runtime.probeFailures > 0 && runtime.probeFailures <= SHELL_PROBE_MAX_TOTAL) {
+          const delay = runtime.probeFailures <= SHELL_PROBE_MAX_ATTEMPTS
+            ? SHELL_PROBE_RETRY_MS * runtime.probeFailures : SHELL_PROBE_SLOW_RETRY_MS;
+          this.scheduleProbe(runtime, delay);
+        }
+      } else {
+        const delay = runtime.probeFailures > 0 && runtime.probeFailures < 4
+          ? 2000 * runtime.probeFailures : runtime.info.probe.intervalMs;
+        this.scheduleProbe(runtime, delay);
+      }
+    });
+    runtime.probeRun = { controller, promise };
+    this.emitUpdate(runtime);
+    return promise;
+  }
+
+  private async runProbe(
+    runtime: Runtime,
+    hop: SessionHop | undefined,
+    signal: AbortSignal,
+    isCurrent: () => boolean,
+  ): Promise<void> {
+    const backend = runtime.backend;
+    if (!backend || runtime.info.status !== 'connected') {
+      this.probeFailed(runtime, 'the terminal is not connected');
       return;
     }
-    runtime.probeBusy = true;
-    const hop = runtime.info.metadata.endpoint.chain.at(-1);
-    const observedAt = hop?.identity?.observedAt;
-    try {
-      const attempts = this.probeAttempts(runtime);
-      let info = {};
-      let error: string | undefined;
+    if (runtime.candidate) {
+      this.probeFailed(runtime, 'the SSH login has not returned to a confirmed shell prompt');
+      return;
+    }
 
-      for (const shell of attempts) {
-        const result = await runtime.backend.exec(
-          shell === 'posix' ? posixProbeScript() : windowsProbeScript(),
-          { shell, timeoutMs: 15_000 },
-        );
-        if (runtime.closed || runtime.info.metadata.endpoint.chain.at(-1) !== hop || runtime.candidate ||
-            hop?.identity?.observedAt !== observedAt) return;
-        const parsed = parseProbeOutput(result.stdout);
-        if (probeLooksValid(parsed)) {
-          // Exec channels can terminate at the gateway while the PTY is on an
-          // asset. Never let that answer overwrite an identity seen in the PTY.
-          if (hop?.identity && (
-            (hop.identity.hostname && parsed.hostname && !namesAgree(hop.identity.hostname, parsed.hostname)) ||
-            (hop.identity.user && parsed.user && hop.identity.user !== parsed.user)
-          )) {
-            runtime.info.metadata.extra['probe.sideChannelMismatch'] = 'true';
-            this.scheduleShellProbe(runtime, 500);
-            return;
-          }
-          info = parsed;
-          runtime.info.probe.channel = runtime.info.kind === 'ssh' ? 'exec-channel' : 'child';
-          error = undefined;
+    if (!this.needsShellProbe(runtime)) {
+      let error = 'probe returned no usable data';
+      for (const shell of this.probeAttempts(runtime)) {
+        const result = await backend.exec(shell === 'posix' ? posixProbeScript() : windowsProbeScript(), {
+          shell, timeoutMs: 15_000, signal,
+        });
+        if (!isCurrent()) return;
+        if (runtime.candidate || this.needsShellProbe(runtime)) break;
+        const info = parseProbeOutput(result.stdout);
+        if (result.timedOut || !probeLooksValid(info)) {
+          error = result.stderr || error;
+          continue;
+        }
+        // A gateway can send exec requests to a different machine than the PTY.
+        if (hop?.identity && (
+          (hop.identity.hostname && info.hostname && !namesAgree(hop.identity.hostname, info.hostname)) ||
+          (hop.identity.user && info.user && hop.identity.user !== info.user)
+        )) {
+          runtime.info.metadata.extra['probe.sideChannelMismatch'] = 'true';
           break;
         }
-        error = result.stderr || 'probe returned no usable data';
-      }
-
-      if (probeLooksValid(info as never)) {
-        const previous = runtime.info.metadata.os;
-        runtime.info.metadata.os = { ...previous, ...(info as object), probeError: undefined } as SessionInfo['metadata']['os'];
-        runtime.info.probe.lastAt = runtime.info.metadata.os.probedAt;
-        runtime.info.probe.lastError = undefined;
-        runtime.probeFailures = 0;
+        runtime.info.metadata.os = { ...runtime.info.metadata.os, ...info, probeError: undefined };
+        runtime.info.probe.channel = runtime.info.kind === 'ssh' ? 'exec-channel' : 'child';
         this.updateEndpointFromProbe(runtime);
-        this.emitMetadata(runtime);
-      } else {
-        runtime.info.probe.lastError = error;
-        runtime.info.metadata.os.probeError = error;
-        runtime.probeFailures += 1;
-        this.emitMetadata(runtime);
+        this.probeSucceeded(runtime);
+        return;
       }
-    } finally {
-      runtime.probeBusy = false;
+      if (!this.needsShellProbe(runtime)) {
+        this.probeFailed(runtime, runtime.candidate ? 'the SSH login is still in progress' : error);
+        return;
+      }
     }
+
+    if (!backend.posixShell || runtime.candidate) {
+      this.probeFailed(runtime, 'the current shell cannot be probed yet');
+      return;
+    }
+    const result = await this.execViaShell(runtime.info.id, posixProbeScript(), 8000, {
+      signal, waitForProbeDrain: true,
+    });
+    if (!isCurrent()) return;
+    if (runtime.candidate) {
+      this.probeFailed(runtime, 'the terminal changed while the probe was running');
+      return;
+    }
+    const info = parseProbeOutput(result.stdout);
+    if (result.timedOut || result.code !== 0 || !probeLooksValid(info)) {
+      this.probeFailed(runtime, result.stderr || 'the shell probe returned no usable data');
+      return;
+    }
+    runtime.info.metadata.os = { ...info };
+    this.adoptCurrentAddress(runtime, 'shell');
+    runtime.info.metadata.extra['probe.via'] = 'shell';
+    runtime.info.probe.channel = 'shell';
+    this.probeSucceeded(runtime);
+  }
+
+  private probeSucceeded(runtime: Runtime): void {
+    delete runtime.info.metadata.os.probeError;
+    runtime.info.probe.lastAt = runtime.info.metadata.os.probedAt;
+    runtime.info.probe.lastError = undefined;
+    runtime.probeFailures = 0;
+  }
+
+  private probeFailed(runtime: Runtime, reason: string): void {
+    runtime.info.probe.lastError = reason;
+    runtime.info.metadata.os.probeError = reason;
+    runtime.probeFailures += 1;
   }
 
   /**
@@ -1980,10 +2127,15 @@ export class SessionManager {
     const chain = runtime.info.metadata.endpoint.chain;
     if (chain.length > 1) return true;
     const hop = chain[0];
-    if (runtime.info.kind !== 'ssh' || !runtime.info.probe.enabled || !hop) return false;
-    return runtime.info.metadata.extra['probe.sideChannelMismatch'] === 'true' ||
-      (hop.access?.via !== 'ui' && hop.access?.via !== undefined) ||
-      (!!hop.identity?.user && !!hop.access?.username && hop.identity.user !== hop.access.username);
+    if (runtime.info.kind !== 'ssh' || !hop) return false;
+    return this.hasMismatchedExecIdentity(runtime) || (hop.access?.via !== 'ui' && hop.access?.via !== undefined);
+  }
+
+  private hasMismatchedExecIdentity(runtime: Runtime): boolean {
+    const hop = runtime.info.metadata.endpoint.chain[0];
+    return runtime.info.kind === 'ssh' && !!hop &&
+      (runtime.info.metadata.extra['probe.sideChannelMismatch'] === 'true' ||
+      (!!hop.identity?.user && !!hop.access?.username && hop.identity.user !== hop.access.username));
   }
 
   private flushInitialCommand(runtime: Runtime): void {
@@ -2059,15 +2211,51 @@ export class SessionManager {
     return true;
   }
 
-  private async waitForIdle(runtime: Runtime, timeoutMs: number, inputVersion: number): Promise<boolean> {
-    const deadline = nowMs() + timeoutMs;
-    while (nowMs() < deadline) {
-      if (runtime.closed || inputVersion !== runtime.inputVersion) return false;
-      const idleFor = nowMs() - runtime.lastOutputAt;
-      if (idleFor > 400 && this.injectionSafe(runtime)) return true;
-      await new Promise((resolve) => setTimeout(resolve, 120));
-    }
-    return false;
+  private wakeShellWaiters(runtime: Runtime): void {
+    for (const wake of runtime.shellWaiters) wake();
+  }
+
+  private waitForIdle(
+    runtime: Runtime,
+    deadline: number,
+    inputVersion: number,
+    hop: SessionHop | undefined,
+    { signal, visible }: ShellInjectionOptions,
+  ): Promise<boolean> {
+    return new Promise((resolve) => {
+      let timer: NodeJS.Timeout;
+      const finish = (ready: boolean) => {
+        clearTimeout(timer);
+        runtime.shellWaiters.delete(check);
+        signal?.removeEventListener('abort', check);
+        resolve(ready);
+      };
+      const check = () => {
+        clearTimeout(timer);
+        const now = nowMs();
+        if (now >= deadline || signal?.aborted || runtime.closed || runtime.inputVersion !== inputVersion ||
+            runtime.candidate || runtime.info.metadata.endpoint.chain.at(-1) !== hop ||
+            (!visible && runtime.visibleShellWaiters > 0)) {
+          finish(false);
+          return;
+        }
+        let nextCheck = deadline;
+        if (this.injectionSafe(runtime)) {
+          const confirmedPrompt = visible && runtime.promptAfterCommand &&
+            promptOnScreen(runtime.tailText) === runtime.promptAfterCommand;
+          const quietAt = runtime.lastOutputAt + SHELL_IDLE_QUIET_MS;
+          if (confirmedPrompt || now >= quietAt) {
+            finish(true);
+            return;
+          }
+          nextCheck = Math.min(nextCheck, quietAt);
+        }
+        timer = setTimeout(check, nextCheck - now);
+      };
+      runtime.shellWaiters.add(check);
+      signal?.addEventListener('abort', check, { once: true });
+      check();
+    });
   }
 
   /**

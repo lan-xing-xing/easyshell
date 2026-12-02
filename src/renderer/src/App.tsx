@@ -643,11 +643,11 @@ export function App({ fontsReady = true }: { fontsReady?: boolean }) {
   );
 
   const promptAgent = useCallback(
-    async (text: string) => {
+    async (text: string, attachments?: string[]) => {
       const id = openTaskIdRef.current;
       if (!id) return;
       try {
-        await getBridge().promptAgent(id, text);
+        await getBridge().promptAgent(id, text, attachments);
       } catch (error) {
         pushToast(tRef.current('agent.actionFailed', { message: errorMessage(error) }), 'error');
         throw error;
@@ -770,8 +770,13 @@ export function App({ fontsReady = true }: { fontsReady?: boolean }) {
   const refreshMetadata = useCallback(
     async (id: string) => {
       try {
-        await getBridge().probeSession(id);
-        pushToast(tRef.current('notice.probeRefreshed'), 'info');
+        const metadata = await getBridge().probeSession(id);
+        if (!metadata || metadata.os.probeError) {
+          const message = metadata?.os.probeError ?? tRef.current('sessionInfo.noSession');
+          pushToast(tRef.current('notice.probeRefreshFailed', { message }), 'warn');
+        } else {
+          pushToast(tRef.current('notice.probeRefreshed'), 'info');
+        }
       } catch (error) {
         pushToast(tRef.current('error.unknown', { message: errorMessage(error) }), 'error');
       }
