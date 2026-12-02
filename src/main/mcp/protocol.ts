@@ -48,7 +48,7 @@ export const TOOLS: ToolDefinition[] = [
       'Never start an interactive program (vim, top, less, a pager): a terminal that is still on its own machine ' +
       'runs the command without a TTY and it hangs until it is killed, and on a machine reached from inside the ' +
       'terminal the command is typed into that shell, where a full-screen program blocks everything after it. ' +
-      'This is the only way to reach a remote machine: your own shell runs on the desktop, not on the target.',
+      'Use this for remote shell commands. For file transfers use sftp_upload.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -87,6 +87,42 @@ export const TOOLS: ToolDefinition[] = [
         session_id: { type: 'string', description: 'The terminal to bring to the front.' },
       },
       required: ['session_id'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'sftp_list',
+    description:
+      'List files over the same SFTP channel as the file panel of a connected SSH terminal. ' +
+      'Returns the SFTP file target and the interactive terminal target separately. ' +
+      'After a nested login the file target can still be the original connection.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        session_id: { type: 'string', description: 'The SSH terminal id returned by terminal_list.' },
+        remote_dir: { type: 'string', description: 'Absolute SFTP directory. Omit to list the SFTP home.' },
+        offset: { type: 'integer', minimum: 0, description: 'Use the previous nextOffset for another page.' },
+      },
+      required: ['session_id'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'sftp_upload',
+    description:
+      'Upload one desktop file using the existing SSH terminal file channel. ' +
+      'The source must be attached to the current message or be inside the task project directory. ' +
+      'Keeps the source filename and creates a new file. An existing destination fails. ' +
+      'Call sftp_list first and check that its fileTarget is the host the user asked for.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        session_id: { type: 'string', description: 'The SSH terminal id used for sftp_list.' },
+        file_target: { type: 'string', description: 'The exact fileTarget returned by sftp_list.' },
+        local_path: { type: 'string', description: 'Absolute source file path on the desktop.' },
+        remote_dir: { type: 'string', description: 'Absolute destination directory on the SFTP target.' },
+      },
+      required: ['session_id', 'file_target', 'local_path', 'remote_dir'],
       additionalProperties: false,
     },
   },
@@ -140,7 +176,7 @@ export function describeRun(payload: Record<string, unknown>): ToolResult {
   // error made every adapter paint the row "failed", including a command that
   // ended on a deliberate `ls` of a path that no longer exists. Only a run that
   // never finished is a failed call.
-  const failed = timedOut;
+  const failed = timedOut || code === null || code === undefined;
   return { content: [{ type: 'text', text: [...header, ...body].join('\n') }], isError: failed };
 }
 
@@ -169,6 +205,19 @@ export async function callTool(
       },
     });
     return describeRun(payload);
+  }
+  if (name === 'sftp_list' || name === 'sftp_upload') {
+    const payload = await call(name === 'sftp_list' ? '/sftp/list' : '/sftp/upload', {
+      method: 'POST',
+      body: {
+        sessionId: args['session_id'],
+        fileTarget: args['file_target'],
+        localPath: args['local_path'],
+        remoteDir: args['remote_dir'],
+        offset: args['offset'],
+      },
+    });
+    return text(JSON.stringify(payload));
   }
   return { ...text(`unknown tool: ${name}`), isError: true };
 }

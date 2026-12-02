@@ -261,6 +261,9 @@ export function buildAgentPromptContext(input: AgentPromptContextInput): string 
   );
   lines.push('- Each command returns its exit code plus stdout and stderr.');
   lines.push(
+    '- For a file upload, use the easyshell MCP tools sftp_list and sftp_upload. Use the exact SFTP fileTarget returned by sftp_list and check it against the requested host, especially after an SSH hop. If the file channel serves a different machine, ask the user to select a terminal whose file panel opens the requested host. Desktop sources come from the current message attachments or the task project directory. Each upload creates a new file.',
+  );
+  lines.push(
     input.workDir
       ? `- Your working directory is ${input.workDir} on the desktop, and you may read files inside it (read-only) — deployment notes, compose files, configs — to work out which commands to run. Read outside it is refused. Write on the desktop is refused too: anything you need to leave behind belongs in a terminal, where the gate sees it.`
       : '- You have no working directory on the desktop in this session: file reads and writes are refused. Anything you need to leave behind belongs in a terminal.',

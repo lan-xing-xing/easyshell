@@ -15,7 +15,8 @@
  */
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { promises as fsp } from 'node:fs';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import {
   CONSERVATIVE_VERDICT,
   buildAgentPromptContext,
@@ -55,9 +56,11 @@ import { CommandClassifier } from './classifier';
 import { posixQuote } from '../session/types';
 import type { AcpMcpServer } from './acp';
 import type { SessionManager } from '../session/manager';
+import type { AgentUploadRequest } from '../mcp/bridge';
 
 /** One file the agent can ask for; bigger than this belongs to a shell command. */
 const MAX_FILE_READ_BYTES = 1_000_000;
+const MESSAGE_UPDATE_INTERVAL_MS = 32;
 /**
  * How long a permission answer stays usable for the execution that follows it.
  *
@@ -128,10 +131,8 @@ interface TaskRuntime {
   connecting: Promise<void> | null;
   messages: AgentTranscript['messages'];
   toolCalls: Map<string, AgentToolCallInfo>;
-  agentStream: string | null;
-  thoughtStream: string | null;
-  /** The message the next user chunk extends, while a replay is running. */
-  userStream: string | null;
+  stream: AgentTranscript['messages'][number] | null;
+  streamTimer: NodeJS.Timeout | null;
   /**
    * True between `session/load` and its answer: the agent is replaying the
    * conversation, so its `user_message_chunk` updates are the only record of
@@ -144,6 +145,7 @@ interface TaskRuntime {
   messageSeq: number;
   /** True until the first prompt names the task. */
   autoTitle: boolean;
+  attachments?: string[];
 }
 
 interface TerminalJob {
@@ -315,9 +317,8 @@ export class AgentManager {
         connecting: null,
         messages: [],
         toolCalls: new Map(),
-        agentStream: null,
-        thoughtStream: null,
-        userStream: null,
+        stream: null,
+        streamTimer: null,
         messageSeq: 0,
         replaying: false,
         lastStamp: 0,
@@ -383,9 +384,8 @@ export class AgentManager {
       connecting: null,
       messages: [],
       toolCalls: new Map(),
-      agentStream: null,
-      thoughtStream: null,
-      userStream: null,
+      stream: null,
+      streamTimer: null,
       replaying: false,
       lastStamp: 0,
       messageSeq: 0,
@@ -452,7 +452,7 @@ export class AgentManager {
     pending.settle(allowed ? optionId : null);
   }
 
-  async prompt(taskId: string, text: string): Promise<void> {
+  async prompt(taskId: string, text: string, attachments: string[] = []): Promise<void> {
     const task = this.tasks.get(taskId);
     if (!task) return;
     const body = text.trim();
@@ -465,6 +465,8 @@ export class AgentManager {
       this.persist();
     }
     this.pushMessage(task, 'user', body);
+    const turnAttachments = attachments.filter((path) => typeof path === 'string' && isAbsolute(path));
+    task.attachments = turnAttachments;
     this.setStatus(task, 'running');
 
     try {
@@ -491,6 +493,8 @@ export class AgentManager {
       this.setStatus(task, 'idle');
     } catch (error) {
       this.fail(task, error);
+    } finally {
+      if (task.attachments === turnAttachments) delete task.attachments;
     }
   }
 
@@ -517,8 +521,14 @@ export class AgentManager {
 
   cancel(taskId: string): void {
     const task = this.tasks.get(taskId);
-    if (!task?.connection || !task.info.acpSessionId) return;
-    task.connection.cancel(task.info.acpSessionId);
+    if (!task) return;
+    delete task.attachments;
+    if (task.info.acpSessionId) task.connection?.cancel(task.info.acpSessionId);
+    for (const job of this.jobs.values()) {
+      if (job.taskId !== taskId || job.done) continue;
+      job.killed = true;
+      job.abort.abort();
+    }
     for (const [requestId, pending] of this.approvals) {
       if (pending.request.taskId !== taskId) continue;
       this.approvals.delete(requestId);
@@ -529,6 +539,7 @@ export class AgentManager {
   close(taskId: string): void {
     const task = this.tasks.get(taskId);
     if (!task) return;
+    this.endStreams(task);
     this.cancel(taskId);
     task.connection?.dispose();
     task.connection = null;
@@ -551,6 +562,7 @@ export class AgentManager {
    */
   shutdown(): void {
     for (const task of this.tasks.values()) {
+      this.endStreams(task);
       task.connection?.dispose();
       task.connection = null;
     }
@@ -772,20 +784,10 @@ export class AgentManager {
 
   private appendStream(task: TaskRuntime, role: 'user' | 'agent' | 'thought', chunk: string): void {
     if (!chunk) return;
-    const slot = role === 'user' ? 'userStream' : role === 'agent' ? 'agentStream' : 'thoughtStream';
-    const currentId = task[slot];
-    if (!currentId) {
-      // One stream at a time: a chunk of a new kind starts a new block, so a
-      // replayed history does not collapse into one long agent message.
+    const message = task.stream;
+    if (message?.role !== role) {
       this.endStreams(task);
-      const message = this.pushMessage(task, role, chunk, true);
-      task[slot] = message.id;
-      return;
-    }
-    const message = task.messages.find((item) => item.id === currentId);
-    if (!message) {
-      task[slot] = null;
-      this.appendStream(task, role, chunk);
+      task.stream = this.pushMessage(task, role, chunk, true);
       return;
     }
     message.text += chunk;
@@ -793,21 +795,22 @@ export class AgentManager {
     // arrive in pieces, and the first render of a reopened conversation must
     // already show the user's own words.
     if (message.role === 'user') message.text = stripPromptContext(message.text);
-    this.emit({ type: 'agent-message', message: { ...message } });
+    // The renderer reparses Markdown when the text changes. Send one snapshot
+    // per burst while keeping the full text available to transcript reads.
+    task.streamTimer ??= setTimeout(() => {
+      task.streamTimer = null;
+      this.emit({ type: 'agent-message', message: { ...message } });
+    }, MESSAGE_UPDATE_INTERVAL_MS);
   }
 
   private endStreams(task: TaskRuntime): void {
-    for (const slot of ['userStream', 'agentStream', 'thoughtStream'] as const) {
-      const id = task[slot];
-      if (!id) continue;
-      const message = task.messages.find((item) => item.id === id);
-      if (message) {
-
-        message.streaming = false;
-        this.emit({ type: 'agent-message', message: { ...message } });
-      }
-      task[slot] = null;
-    }
+    if (task.streamTimer) clearTimeout(task.streamTimer);
+    task.streamTimer = null;
+    const message = task.stream;
+    task.stream = null;
+    if (!message) return;
+    message.streaming = false;
+    this.emit({ type: 'agent-message', message: { ...message } });
   }
 
   private upsertToolCall(task: TaskRuntime, update: AcpSessionUpdate): void {
@@ -1053,6 +1056,7 @@ export class AgentManager {
         job.output = parts.join('\n');
         if (exec.timedOut) job.output += `\n[timed out after ${timeoutMs} ms]`;
         job.exitCode = exec.code;
+        crashed = exec.code === null;
       })
       .catch((error: unknown) => {
         crashed = true;
@@ -1157,6 +1161,50 @@ export class AgentManager {
     return { allowed: result.allowed, reason: result.reason };
   }
 
+  async authorizeBridgeUpload(input: AgentUploadRequest): Promise<{ localPath?: string; reason?: string }> {
+    const task = this.tasks.get(input.taskId);
+    if (!task?.connection || !task.attachments) return { reason: 'no active agent turn for this upload' };
+    const attachments = task.attachments;
+    const mode = this.options.getSettings().agent.permissionMode;
+    if (mode === 'read-only') return { reason: this.say('agent.gate.readOnlyUpload') };
+
+    const source = await fsp.realpath(input.localPath).catch(() => null);
+    if (!source) return { reason: 'the local file does not exist' };
+    const project = task.info.mode === 'project'
+      ? await fsp.realpath(task.info.cwd).catch(() => null)
+      : null;
+    const attachedPaths = await Promise.all(attachments.map((path) => fsp.realpath(path).catch(() => null)));
+    const rel = project ? relative(project, source) : '..';
+    const inProject = rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
+    if (!inProject && !attachedPaths.includes(source)) {
+      return { reason: 'attach this file to the current message or select its project directory' };
+    }
+    if (!(await fsp.stat(source).catch(() => null))?.isFile()) {
+      return { reason: 'the upload source must be a regular file' };
+    }
+
+    const target = { sessionId: input.sessionId, label: input.fileTarget };
+    const destination = input.destDir.replace(/\/+$/, '') + '/' + basename(source);
+    const title = this.say('agent.gate.uploadTitle');
+    const command = `${JSON.stringify(source)} → ${JSON.stringify(destination)}`;
+    const result = { allowed: true, reason: '', risk: 'write' as const, ...target };
+    const action = decideAgentAction(this.options.getSettings().agent.permissionMode, result.risk);
+    if (action === 'deny') return { reason: this.say('agent.gate.readOnlyUpload') };
+    if (action === 'ask') {
+      result.allowed = await this.askUser(task, { title, command }, result.risk, '', target, 'ask');
+      if (!result.allowed) result.reason = this.say('agent.gate.deniedUpload');
+    }
+    this.attachToPendingCall(task, { command, sessionId: input.sessionId }, result, 'sftp_upload');
+    if (!result.allowed) return { reason: result.reason };
+    if (this.options.getSettings().agent.permissionMode === 'read-only') {
+      return { reason: this.say('agent.gate.readOnlyUpload') };
+    }
+    if (await fsp.realpath(source).catch(() => null) !== source || task.attachments !== attachments) {
+      return { reason: 'the source or agent turn changed while the upload was being approved' };
+    }
+    return { localPath: source };
+  }
+
   /**
    * The end of a command that ran over the bridge.
    *
@@ -1185,7 +1233,7 @@ export class AgentManager {
     if (!call) return;
     call.command = input.command;
     call.sessionId = input.sessionId;
-    call.status = input.timedOut ? 'failed' : 'completed';
+    call.status = input.timedOut || input.code === null ? 'failed' : 'completed';
     call.exitCode = input.code;
     const parts = [input.stdout, input.stderr].filter((part) => part.trim().length > 0);
     const output = parts.join('\n').trimEnd();
@@ -1208,13 +1256,14 @@ export class AgentManager {
     task: TaskRuntime,
     input: { command: string; sessionId: string },
     result: GateResult,
+    toolName = 'terminal_run',
   ): void {
     const rows = [...task.toolCalls.values()].reverse();
     // A row that already names this command is the same call, unless something
     // else has tied it to a run. The titled-only row is the older shape.
     const call =
       rows.find((row) => !row.sessionId && row.command === input.command) ??
-      rows.find((row) => !row.command && /terminal_run/i.test(row.title));
+      rows.find((row) => !row.command && row.title.toLowerCase().includes(toolName));
     if (!call) return;
     call.command = input.command;
     call.sessionId = input.sessionId;

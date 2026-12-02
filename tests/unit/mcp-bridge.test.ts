@@ -28,6 +28,7 @@ function session(id: string, target: string, extra: Record<string, unknown> = {}
 const SESSIONS = [session('sess-1', 'root@198.18.0.7'), session('sess-2', 'deploy@198.18.0.9')];
 
 type Authorize = NonNullable<ConstructorParameters<typeof AgentBridge>[0]['authorize']>;
+type BridgeOptions = ConstructorParameters<typeof AgentBridge>[0];
 
 interface Stub {
   bridge: AgentBridge;
@@ -50,6 +51,8 @@ async function start(options?: {
   focused?: string | null;
   /** Left out on purpose in the test that proves a bridge without a gate refuses. */
   authorize?: Authorize | null;
+  sftp?: BridgeOptions['sftp'];
+  authorizeUpload?: BridgeOptions['authorizeUpload'];
 }): Promise<Stub> {
   const focus = vi.fn();
   const runCommand = vi.fn(async () => ({
@@ -67,6 +70,8 @@ async function start(options?: {
     } as never,
     getSettings: () => settings,
     focused: () => options?.focused ?? null,
+    sftp: options?.sftp,
+    authorizeUpload: options?.authorizeUpload,
     ...(options?.authorize === null ? {} : { authorize }),
   });
   const endpoint = await bridge.start();
@@ -103,6 +108,32 @@ function call(
 }
 
 describe('the agent bridge', () => {
+  it('reports the underlying SFTP target and checks it before any upload', async () => {
+    const localPath = process.platform === 'win32' ? 'C:\\test\\config.bin' : '/test/config.bin';
+    const origin = vi.fn(async () => ({
+      kind: 'ssh' as const, label: 'deploy@base', nested: true,
+      style: 'posix' as const, root: '/', home: '/home/deploy', cwd: null, canFollow: false,
+    }));
+    const list = vi.fn(async () => ({ path: '/home/deploy', parent: '/home', entries: [] }));
+    const uploadNewFile = vi.fn(async () => '/srv/config.bin');
+    const authorizeUpload = vi.fn(async () => ({ localPath }));
+    const stub = await start({
+      sessions: [session('sess-1', 'root@inner')], sftp: { origin, list, uploadNewFile }, authorizeUpload,
+    });
+    const listing = await call(stub, '/sftp/list', { sessionId: 'sess-1' });
+    expect(await listing.json()).toMatchObject({ fileTarget: 'deploy@base', terminalTarget: 'root@inner', nested: true });
+    expect(list).toHaveBeenCalledWith('sess-1', '/home/deploy');
+
+    const input = { sessionId: 'sess-1', localPath, remoteDir: '/srv' };
+    expect((await call(stub, '/sftp/upload', { ...input, fileTarget: 'root@inner' })).status).toBe(409);
+    expect(authorizeUpload).not.toHaveBeenCalled();
+    expect(uploadNewFile).not.toHaveBeenCalled();
+
+    const uploaded = await call(stub, '/sftp/upload', { ...input, fileTarget: 'deploy@base' });
+    expect(await uploaded.json()).toMatchObject({ fileTarget: 'deploy@base', path: '/srv/config.bin' });
+    expect(uploadNewFile).toHaveBeenCalledWith('sess-1', 'deploy@base', '/srv', localPath, expect.any(AbortSignal));
+  });
+
   it('is bound to loopback on a port nobody had to pick', async () => {
     const stub = await start();
     expect(stub.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
@@ -147,6 +178,7 @@ describe('the agent bridge', () => {
     expect(stub.runCommand).toHaveBeenCalledWith('sess-2', 'ls -la', {
       timeoutMs: 1000,
       cwd: '/srv',
+      signal: expect.any(AbortSignal),
     });
   });
 
@@ -156,7 +188,26 @@ describe('the agent bridge', () => {
     expect(stub.runCommand).toHaveBeenCalledWith('sess-1', 'ls', {
       timeoutMs: 45_000,
       cwd: undefined,
+      signal: expect.any(AbortSignal),
     });
+  });
+
+  it('cancels a running command for the matching task', async () => {
+    const stub = await start();
+    stub.runCommand.mockImplementation((_id, _command, { signal }: { signal: AbortSignal }) =>
+      new Promise((resolve) => {
+        signal.addEventListener('abort', () => resolve({
+          code: null, stdout: '', stderr: 'interrupted', timedOut: false,
+        }), { once: true });
+      }),
+    );
+    const response = call(stub, '/run', { command: 'sleep 60', sessionId: 'sess-1' }, stub.token, 'task-1');
+    await vi.waitFor(() => expect(stub.runCommand).toHaveBeenCalledOnce());
+    const { signal } = stub.runCommand.mock.calls[0]![2];
+    stub.bridge.cancelRuns('task-2');
+    expect(signal.aborted).toBe(false);
+    stub.bridge.cancelRuns('task-1');
+    expect(await (await response).json()).toMatchObject({ code: null, stderr: 'interrupted' });
   });
 
   it('falls back to the focused terminal when no terminal is named', async () => {

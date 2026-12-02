@@ -402,12 +402,14 @@ function registerIpc(): void {
     await agentManager?.resume(id);
   });
   ipcMain.handle('agent:close', (_event, id: string) => {
+    agentBridge?.cancelRuns(id);
     agentManager?.close(id);
   });
-  ipcMain.handle('agent:prompt', async (_event, id: string, text: string) => {
-    await agentManager?.prompt(id, text);
+  ipcMain.handle('agent:prompt', async (_event, id: string, text: string, attachments?: string[]) => {
+    await agentManager?.prompt(id, text, Array.isArray(attachments) ? attachments : []);
   });
   ipcMain.handle('agent:cancel', (_event, id: string) => {
+    agentBridge?.cancelRuns(id);
     agentManager?.cancel(id);
   });
   ipcMain.handle('agent:transcript', (_event, id: string) =>
@@ -689,8 +691,18 @@ async function startApp(): Promise<void> {
     },
   });
 
+  sftpManager = new SftpManager({
+    sessions: manager,
+    platform,
+    homeDir: homedir(),
+    tempDir: app.getPath('temp'),
+    emit: broadcastSftp,
+  });
+
   agentBridge = new AgentBridge({
     sessions: manager,
+    sftp: sftpManager,
+    authorizeUpload: async (input) => agentManager?.authorizeBridgeUpload(input) ?? {},
     getSettings: () => settingsStore.get(),
     focused: () => agentManager?.focused() ?? null,
     // The bridge answers `terminal_run` itself, so the permission gate has to be
@@ -749,14 +761,6 @@ async function startApp(): Promise<void> {
         },
       ];
     },
-  });
-
-  sftpManager = new SftpManager({
-    sessions: manager,
-    platform,
-    homeDir: homedir(),
-    tempDir: app.getPath('temp'),
-    emit: broadcastSftp,
   });
 
   await app.whenReady();

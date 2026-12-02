@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultSettings } from '../../src/shared/defaults';
 import { translate } from '../../src/shared/i18n';
 import type { AgentEvent, AgentPermissionMode, Locale, PlatformOs, SessionInfo, Settings } from '../../src/shared/types';
@@ -62,6 +62,7 @@ function settings(mode: AgentPermissionMode): Settings {
 /** One manager, one bridge, one connected task. */
 async function wire(mode: AgentPermissionMode, locale: Locale = 'en') {
   const events: AgentEvent[] = [];
+  const uploadNewFile = vi.fn(async () => '/incoming/file.bin');
   const manager = new AgentManager({
     getSettings: () => settings(mode),
     // The manager quotes its own reasons through this; the UI language decides.
@@ -70,12 +71,29 @@ async function wire(mode: AgentPermissionMode, locale: Locale = 'en') {
     tempDir: join(root, '.easyshell'),
     tasksFile: join(root, `tasks-${mode}.json`),
     emit: (event) => events.push(event),
+    mcpServers: (taskId) => [{
+      name: 'easyshell', command: process.execPath, args: [],
+      env: [
+        { name: 'EASYSHELL_BRIDGE_URL', value: bridge.endpoint!.url },
+        { name: 'EASYSHELL_BRIDGE_TOKEN', value: bridge.endpoint!.token },
+        { name: 'EASYSHELL_BRIDGE_TASK', value: taskId },
+      ],
+    }],
   });
-  const bridge = new AgentBridge({
+  const bridge: AgentBridge = new AgentBridge({
     sessions,
     getSettings: () => settings(mode),
     focused: () => terminal.id,
     authorize: (input) => manager.authorizeBridgeCommand(input),
+    authorizeUpload: (input) => manager.authorizeBridgeUpload(input),
+    sftp: {
+      origin: async () => ({
+        kind: 'ssh', style: 'posix', label: 'deploy@file-host',
+        root: '/', home: '/incoming', cwd: null, nested: true, canFollow: false,
+      }),
+      list: async () => ({ path: '/incoming', parent: '/', entries: [] }),
+      uploadNewFile,
+    },
   });
   const endpoint = await bridge.start();
   if (!endpoint) throw new Error('the bridge did not start');
@@ -98,6 +116,11 @@ async function wire(mode: AgentPermissionMode, locale: Locale = 'en') {
     manager,
     bridge,
     run,
+    uploadNewFile,
+    upload: (path: string, attachments: string[]) => manager.prompt(task.id, 'SFTP_UPLOAD:' + JSON.stringify({
+      sessionId: terminal.id, fileTarget: 'deploy@file-host', localPath: path, remoteDir: '/incoming',
+    }), attachments),
+    lastReply: () => manager.transcript(task.id).messages.filter((message) => message.role === 'agent').at(-1)?.text,
     events,
     async close() {
       manager.shutdown();
@@ -119,6 +142,51 @@ async function approvalCard(events: AgentEvent[], withinMs = 5000): Promise<Agen
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'easyshell-gate-'));
   runs = [];
+});
+
+describe('SFTP upload behind the permission gate', () => {
+  it.each(['allow', 'reject'])('shows the SFTP host and obeys %s in manual approval', async (decision) => {
+    const wired = await wire('ask');
+    try {
+      const path = join(root, 'file.bin');
+      writeFileSync(path, 'attachment');
+      const pending = wired.upload(path, [path]);
+      const raised = await approvalCard(wired.events);
+      if (raised?.type !== 'agent-approval') throw new Error('no upload approval card was raised');
+      expect(raised.request).toMatchObject({
+        title: 'Upload file via SFTP', sessionId: terminal.id, sessionLabel: 'deploy@file-host', risk: 'write',
+      });
+      expect(raised.request.command).toContain('/incoming/file.bin');
+      expect(wired.uploadNewFile).not.toHaveBeenCalled();
+      wired.manager.respond(raised.request.id, decision);
+      await pending;
+      if (decision === 'allow') {
+        expect(wired.uploadNewFile).toHaveBeenCalledWith(
+          terminal.id, 'deploy@file-host', '/incoming', realpathSync(path), expect.any(AbortSignal),
+        );
+        expect(wired.lastReply()).toMatch(/^200 /);
+      } else {
+        expect(wired.uploadNewFile).not.toHaveBeenCalled();
+        expect(wired.lastReply()).toMatch(/^403 /);
+      }
+    } finally {
+      await wired.close();
+    }
+  });
+
+  it.each(['read-only', 'unrestricted'] as const)('blocks an unauthorized source in %s mode', async (mode) => {
+    const wired = await wire(mode);
+    try {
+      const path = join(root, 'file.bin');
+      writeFileSync(path, 'attachment');
+      await wired.upload(path, mode === 'read-only' ? [path] : []);
+      expect(wired.lastReply()).toMatch(/^403 /);
+      expect(wired.uploadNewFile).not.toHaveBeenCalled();
+      expect(wired.events.some((event) => event.type === 'agent-approval')).toBe(false);
+    } finally {
+      await wired.close();
+    }
+  });
 });
 
 afterEach(() => {

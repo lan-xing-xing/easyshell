@@ -15,6 +15,7 @@ import { createInterface } from 'node:readline';
 const sessionId = 'mock-session-1';
 const waiting = new Map();
 let nextRequestId = 1;
+let mcpServers = [];
 /**
  * Advertise and answer `session/load` like a real agent that can restore a
  * session. `MOCK_ACP_NO_LOAD=1` turns it into one that cannot, which is how the
@@ -144,6 +145,21 @@ function replaySplitHistory() {
 
 async function handlePrompt(params) {
   const text = (params.prompt ?? []).map((block) => block.text ?? '').join('\n');
+  const upload = /SFTP_UPLOAD:([^\n]+)/.exec(text);
+  if (upload) {
+    const env = Object.fromEntries((mcpServers[0]?.env ?? []).map(({ name, value }) => [name, value]));
+    const response = await fetch(`${env.EASYSHELL_BRIDGE_URL}/sftp/upload`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${env.EASYSHELL_BRIDGE_TOKEN}`,
+        'content-type': 'application/json',
+        'x-easyshell-task': env.EASYSHELL_BRIDGE_TASK,
+      },
+      body: upload[1],
+    });
+    chunk(`${response.status} ${await response.text()}`);
+    return { stopReason: 'end_turn' };
+  }
   const permission = /PERM:([^\n]+)/.exec(text);
 
 
@@ -470,6 +486,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
         fail(message.id, -32602, `expected ${process.env.MCP_EXPECT} MCP servers`);
         break;
       }
+      mcpServers = message.params?.mcpServers ?? [];
       respond(message.id, { sessionId });
       break;
     case 'session/load':

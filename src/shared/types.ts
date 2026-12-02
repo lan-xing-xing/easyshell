@@ -183,6 +183,7 @@ export interface SessionMetadata {
 export interface ProbeState {
   enabled: boolean;
   intervalMs: number;
+  running?: boolean;
   lastAt?: number;
   lastError?: string;
   /** `exec-channel` for ssh, `child` for local/wsl, `shell` for a probe typed into the shell. */
@@ -845,7 +846,7 @@ export interface EasyShellBridge {
   resizeSession(id: string, cols: number, rows: number): Promise<void>;
   attachSession(id: string): Promise<AttachSnapshot>;
   detachSession(id: string): Promise<void>;
-  probeSession(id: string): Promise<SessionMetadata>;
+  probeSession(id: string): Promise<SessionMetadata | null>;
   execInSession(id: string, command: string, timeoutMs?: number): Promise<ExecResult>;
   /**
    * Answers the credential question in a terminal: `accept` saves the password
@@ -893,7 +894,7 @@ export interface EasyShellBridge {
    * a prompt. A no-op for tasks that were never persisted.
    */
   resumeAgentTask(id: string): Promise<void>;
-  promptAgent(taskId: string, text: string): Promise<void>;
+  promptAgent(taskId: string, text: string, attachments?: string[]): Promise<void>;
   cancelAgent(taskId: string): Promise<void>;
   getAgentTranscript(taskId: string): Promise<AgentTranscript>;
   respondAgentApproval(requestId: string, optionId: string | null): Promise<void>;

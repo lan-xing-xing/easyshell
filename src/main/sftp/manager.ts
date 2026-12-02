@@ -130,6 +130,33 @@ export class SftpManager {
     }
   }
 
+  /** An Agent upload creates one file on the same channel the panel uses. */
+  async uploadNewFile(
+    sessionId: string, fileTarget: string, destDir: string, localPath: string, signal: AbortSignal,
+  ): Promise<string> {
+    const provider = await this.require(sessionId);
+    const source = await fsp.stat(localPath);
+    if (!source.isFile()) throw new Error('the upload source must be a regular file');
+    const session = this.options.sessions.get(sessionId);
+    if (!session || session.status !== 'connected' ||
+        (session.metadata.endpoint.chain[0]?.label ?? session.title) !== fileTarget) {
+      throw new Error('the SFTP target changed, list it again before uploading');
+    }
+    if (!provider.uploadNew) throw new Error('this session has no SSH file channel');
+    const name = basename(localPath);
+    const path = destDir.replace(/\/+$/, '') + '/' + name;
+    signal.throwIfAborted();
+    const transfer = this.begin(sessionId, 'upload', name, path, source.size);
+    try {
+      await provider.uploadNew(localPath, path, signal, (bytes) => this.report(transfer, bytes));
+      this.settle(transfer);
+      return path;
+    } catch (error) {
+      this.settle(transfer, messageOf(error));
+      throw error;
+    }
+  }
+
   async download(sessionId: string, paths: string[], destDir: string): Promise<void> {
     const provider = await this.require(sessionId);
     for (const path of paths) {

@@ -42,7 +42,7 @@ const bridge: EasyShellBridge = {
   resizeSession: (id, cols, rows) => invoke<void>('session:resize', id, cols, rows),
   attachSession: (id) => invoke<AttachSnapshot>('session:attach', id),
   detachSession: (id) => invoke<void>('session:detach', id),
-  probeSession: (id) => invoke<SessionMetadata>('session:probe', id),
+  probeSession: (id) => invoke<SessionMetadata | null>('session:probe', id),
   execInSession: (id, command, timeoutMs) => invoke<ExecResult>('session:exec', id, command, timeoutMs),
   testConnection: (spec) => invoke<ConnectionTestResult>('connection:test', spec),
   respondCredential: (id, decision) => invoke<void>('session:credential', id, decision),
@@ -63,7 +63,7 @@ const bridge: EasyShellBridge = {
     invoke<AgentTaskInfo>('agent:create', title, options),
   closeAgentTask: (id) => invoke<void>('agent:close', id),
   resumeAgentTask: (id) => invoke<void>('agent:resume', id),
-  promptAgent: (taskId, text) => invoke<void>('agent:prompt', taskId, text),
+  promptAgent: (taskId, text, attachments) => invoke<void>('agent:prompt', taskId, text, attachments),
   cancelAgent: (taskId) => invoke<void>('agent:cancel', taskId),
   getAgentTranscript: (taskId) => invoke<AgentTranscript>('agent:transcript', taskId),
   respondAgentApproval: (requestId, optionId) =>

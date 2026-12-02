@@ -10,11 +10,8 @@
  * surface behind a setting; this one has to exist whenever an agent does,
  * whether or not the user ever turned the API on.
  *
- * Only three routes exist, and `run` is the whole point of them: it asks the
- * permission gate first — the same checkpoint an ACP `terminal/create` passes —
- * and then goes through `SessionManager.runCommand()`, which is the same
- * observable path: tab to the front, command echoed into the terminal, output
- * streamed while it happens.
+ * Terminal commands and SFTP transfers use the app's session managers and
+ * consult the Agent permission gate before writing.
  */
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -22,12 +19,24 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { matchSession } from '../../shared/agent';
 import type { SessionInfo, Settings } from '../../shared/types';
 import type { SessionManager } from '../session/manager';
+import type { SftpManager } from '../sftp/manager';
+import { isAbsolute } from 'node:path';
+
+export interface AgentUploadRequest {
+  taskId: string;
+  sessionId: string;
+  fileTarget: string;
+  localPath: string;
+  destDir: string;
+}
 
 export interface AgentBridgeOptions {
   sessions: SessionManager;
   getSettings: () => Settings;
   /** The terminal the composer points at, used when a tool names none. */
   focused: () => string | null;
+  sftp?: Pick<SftpManager, 'origin' | 'list' | 'uploadNewFile'>;
+  authorizeUpload?: (input: AgentUploadRequest) => Promise<{ localPath?: string; reason?: string }>;
   /**
    * The permission gate, consulted before any command runs.
    *
@@ -109,6 +118,7 @@ export class AgentBridge {
   private token = '';
   private server: Server | null = null;
   private port = 0;
+  private readonly runs = new Map<AbortController, string>();
 
   constructor(private readonly options: AgentBridgeOptions) {}
 
@@ -155,8 +165,15 @@ export class AgentBridge {
     this.server = null;
     this.port = 0;
     this.token = '';
+    for (const controller of this.runs.keys()) controller.abort();
     if (!server) return;
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  cancelRuns(taskId: string): void {
+    for (const [controller, owner] of this.runs) {
+      if (owner === taskId) controller.abort();
+    }
   }
 
   private authorized(req: IncomingMessage): boolean {
@@ -236,35 +253,123 @@ export class AgentBridge {
           typeof body['cwd'] === 'string' && body['cwd'].trim().startsWith('/')
             ? body['cwd'].trim()
             : undefined;
-        const verdict = await this.authorize(this.taskOf(req), command, session.id);
-        if (!verdict.allowed) {
-          reply(res, 403, {
-            error: verdict.reason || 'the permission gate refused this command',
+        const taskId = this.taskOf(req);
+        const controller = new AbortController();
+        const onClose = () => controller.abort();
+        this.runs.set(controller, taskId);
+        res.once('close', onClose);
+        try {
+          const verdict = await this.authorize(taskId, command, session.id);
+          if (res.destroyed) return;
+          if (controller.signal.aborted) {
+            reply(res, 409, { error: 'interrupted' });
+            return;
+          }
+          if (!verdict.allowed) {
+            reply(res, 403, { error: verdict.reason || 'the permission gate refused this command' });
+            return;
+          }
+          const result = await this.options.sessions.runCommand(session.id, command, {
+            timeoutMs,
+            cwd,
+            signal: controller.signal,
           });
-          return;
+          this.options.onRun?.({
+            taskId,
+            command,
+            sessionId: session.id,
+            ...result,
+          });
+          if (!res.destroyed) {
+            reply(res, 200, { sessionId: session.id, target: session.metadata.endpoint.displayName, ...result });
+          }
+        } finally {
+          this.runs.delete(controller);
+          res.removeListener('close', onClose);
         }
-        const result = await this.options.sessions.runCommand(session.id, command, {
-          timeoutMs,
-          cwd,
-        });
-        // Hand the ending back before replying: the row shows the answer while
-        // the agent is still reading it out of its own tool result.
-        this.options.onRun?.({
-          taskId: this.taskOf(req),
-          command,
-          sessionId: session.id,
-          stdout: result.stdout,
-          stderr: result.stderr,
-          code: result.code,
-          timedOut: result.timedOut === true,
-        });
-        reply(res, 200, { sessionId: session.id, target: session.metadata.endpoint.displayName, ...result });
+        return;
+      }
+
+      if (method === 'POST' && (path === '/sftp/list' || path === '/sftp/upload')) {
+        await this.handleSftp(req, res, path === '/sftp/upload');
         return;
       }
 
       reply(res, 404, { error: 'not found' });
     } catch (error) {
-      reply(res, 500, { error: error instanceof Error ? error.message : String(error) });
+      if (!res.destroyed) reply(res, 500, { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  private async handleSftp(req: IncomingMessage, res: ServerResponse, upload: boolean): Promise<void> {
+    const body = await readJson(req);
+    const session = this.options.sessions.list().find((entry) => entry.id === body['sessionId']);
+    const files = this.options.sftp;
+    if (!files || session?.kind !== 'ssh' || session.status !== 'connected') {
+      reply(res, 409, { error: 'select a connected SSH terminal with an SFTP file panel' });
+      return;
+    }
+    const dir = body['remoteDir'];
+    if ((upload || dir !== undefined) && (typeof dir !== 'string' || !dir.startsWith('/') || dir.includes('\0'))) {
+      reply(res, 400, { error: 'remote directory must be an absolute SFTP path' });
+      return;
+    }
+    // Preserve remote path semantics, including .. after a symlink.
+    const origin = await files.origin(session.id);
+    if (!origin) {
+      reply(res, 409, { error: 'this session has no SFTP file channel' });
+      return;
+    }
+    if (!upload) {
+      const listing = await files.list(session.id, typeof dir === 'string' ? dir : origin.home);
+      const offset = typeof body['offset'] === 'number' && Number.isSafeInteger(body['offset'])
+        ? Math.max(0, body['offset']) : 0;
+      const entries = listing.entries.slice(offset, offset + 200);
+      reply(res, 200, {
+        sessionId: session.id,
+        fileTarget: origin.label,
+        terminalTarget: session.metadata.endpoint.displayName,
+        nested: origin.nested,
+        path: listing.path,
+        entries,
+        nextOffset: offset + entries.length < listing.entries.length ? offset + entries.length : null,
+      });
+      return;
+    }
+    const localPath = body['localPath'];
+    if (typeof localPath !== 'string' || !isAbsolute(localPath) || localPath.includes('\0')) {
+      reply(res, 400, { error: 'source must be an absolute path on the desktop' });
+      return;
+    }
+    if (body['fileTarget'] !== origin.label) {
+      reply(res, 409, { error: 'SFTP target mismatch. Call sftp_list and use its fileTarget.' });
+      return;
+    }
+    if (res.destroyed) return;
+    const taskId = this.taskOf(req);
+    const controller = new AbortController();
+    const onClose = () => controller.abort();
+    this.runs.set(controller, taskId);
+    res.once('close', onClose);
+    try {
+      const destDir = dir as string;
+      const verdict = await this.options.authorizeUpload?.({
+        taskId, sessionId: session.id, fileTarget: origin.label, localPath, destDir,
+      });
+      if (res.destroyed) return;
+      if (controller.signal.aborted) {
+        reply(res, 409, { error: 'interrupted' });
+        return;
+      }
+      if (!verdict?.localPath) {
+        reply(res, 403, { error: verdict?.reason || 'the permission gate refused this upload' });
+        return;
+      }
+      const path = await files.uploadNewFile(session.id, origin.label, destDir, verdict.localPath, controller.signal);
+      if (!res.destroyed) reply(res, 200, { sessionId: session.id, fileTarget: origin.label, path });
+    } finally {
+      this.runs.delete(controller);
+      res.removeListener('close', onClose);
     }
   }
 

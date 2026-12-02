@@ -57,6 +57,8 @@ export class CommandClassifier {
     if (cached) return cached;
 
     const run = async (): Promise<AgentRiskVerdict> => {
+      const cached = this.cache.get(key);
+      if (cached) return cached;
       const settings = this.options.getSettings();
       try {
         await this.ensure();

@@ -16,6 +16,7 @@
 import { execFile } from 'node:child_process';
 import { createReadStream, createWriteStream, promises as fsp } from 'node:fs';
 import { posix, win32 } from 'node:path';
+import { Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import type { FileEntry, SFTPWrapper } from 'ssh2';
@@ -42,6 +43,7 @@ export interface FileProvider {
   remove(path: string, dir: boolean): Promise<void>;
   /** Copies a local file onto the target. */
   upload(localPath: string, targetPath: string, onBytes: (bytes: number) => void): Promise<void>;
+  uploadNew?(localPath: string, targetPath: string, signal: AbortSignal, onBytes: (bytes: number) => void): Promise<void>;
   /** Copies a target file onto this machine. */
   download(
     sourcePath: string,
@@ -176,6 +178,44 @@ export function createSftpProvider(sftp: SFTPWrapper): FileProvider {
           (error?: Error | null) => (error ? reject(error) : resolve()),
         );
       });
+    },
+    async uploadNew(localPath, targetPath, signal, onBytes) {
+      const local = await fsp.open(localPath, 'r');
+      try {
+        if (!(await local.stat()).isFile()) throw new Error('the upload source must be a regular file');
+        signal.throwIfAborted();
+        const handle = await new Promise<Buffer>((resolve, reject) => {
+          sftp.open(targetPath, 'wx', (error, opened) => error ? reject(error) : resolve(opened));
+        });
+        try {
+          try {
+            const source = local.createReadStream({ autoClose: false, highWaterMark: 32 * 1024 });
+            let bytes = 0;
+            const dest = new Writable({
+              write(chunk: Buffer, _encoding, done) {
+                sftp.write(handle, chunk, 0, chunk.length, bytes, (error) => {
+                  if (!error) {
+                    bytes += chunk.length;
+                    onBytes(bytes);
+                  }
+                  done(error);
+                });
+              },
+            });
+            await pipeline(source, dest, { signal });
+          } finally {
+            await new Promise<void>((resolve, reject) => {
+              sftp.close(handle, (error) => error ? reject(error) : resolve());
+            });
+          }
+        } catch (error) {
+          // Only an upload that received an exclusive handle owns the path.
+          await new Promise<void>((resolve) => sftp.unlink(targetPath, () => resolve()));
+          throw error;
+        }
+      } finally {
+        await local.close();
+      }
     },
     download(sourcePath, localPath, onBytes) {
       return new Promise((resolve, reject) => {

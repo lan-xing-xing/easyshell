@@ -75,7 +75,7 @@ describe('the MCP endpoint', () => {
     expect(mcp.writes).toHaveLength(0);
   });
 
-  it('lists the three terminal tools with input schemas', async () => {
+  it('lists terminal and SFTP tools with input schemas', async () => {
     const mcp = handler();
     await mcp.send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
     const tools = (mcp.writes[0]?.['result'] as { tools: Array<Record<string, unknown>> }).tools;
@@ -83,6 +83,8 @@ describe('the MCP endpoint', () => {
       'terminal_list',
       'terminal_run',
       'terminal_focus',
+      'sftp_list',
+      'sftp_upload',
     ]);
     for (const tool of tools) expect(tool['inputSchema']).toMatchObject({ type: 'object' });
   });

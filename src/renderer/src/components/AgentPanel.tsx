@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -46,7 +47,6 @@ import {
   IconHand,
   IconPaperclip,
   IconPlus,
-  IconRefresh,
   IconSend,
   IconShieldCheck,
   IconStop,
@@ -540,7 +540,7 @@ function TaskListView({
  * user, left for the agent - so a long transcript reads as a conversation
  * between two people rather than as a stack of coloured boxes.
  */
-function MessageRow({ message, agentLabel }: { message: AgentMessage; agentLabel: string }) {
+const MessageRow = memo(function MessageRow({ message, agentLabel }: { message: AgentMessage; agentLabel: string }) {
   const t = useT();
 
   if (message.role === 'thought') {
@@ -592,7 +592,7 @@ function MessageRow({ message, agentLabel }: { message: AgentMessage; agentLabel
       ) : null}
     </div>
   );
-}
+});
 
 /**
  * The app writes a few reasons itself, as tokens rather than prose. They are
@@ -611,17 +611,23 @@ function shownReason(t: TFn, raw: string): string {
  * Shape carries the state at a glance and colour names it: green for a call that
  * ran, accent for one still running, danger for one that did not. The words live
  * in the tooltip, so the row itself needs no room for them.
+ *
+ * A running call borrows the ring the rest of the app spins for "working": a
+ * rotating glyph at 15px reads as a still shape with a smudge on it, and the ring
+ * is already the mark the task header turns while the agent is busy.
  */
 function ToolStatusIcon({ status }: { status: AgentToolCallStatus }) {
   switch (status) {
     case 'in_progress':
-      return <IconRefresh size={15} className="agent-call-spin" />;
+      return <Spinner />;
     case 'completed':
       return <IconCheck size={15} />;
     case 'failed':
       return <IconAlert size={15} />;
     case 'blocked':
       return <IconClose size={15} />;
+    case 'pending':
+      return <IconEllipsis size={15} className="agent-call-dots" />;
     default:
       return <IconEllipsis size={15} />;
   }
@@ -640,7 +646,7 @@ function toolKindLabel(t: TFn, kind: string): string {
   return t(`agent.kind.${kind}`);
 }
 
-function ToolCallRow({ toolCall }: { toolCall: AgentToolCallInfo }) {
+const ToolCallRow = memo(function ToolCallRow({ toolCall }: { toolCall: AgentToolCallInfo }) {
   const t = useT();
   const statusLabel = t(`agent.tool.${toolCall.status}`);
   const hasOutput = Boolean(toolCall.output && toolCall.output.trim());
@@ -731,7 +737,7 @@ function ToolCallRow({ toolCall }: { toolCall: AgentToolCallInfo }) {
       ) : null}
     </div>
   );
-}
+});
 
 function ApprovalCard({
   request,
@@ -831,7 +837,7 @@ function Composer({
   sessionId: string | null;
   onSetMode: (mode: AgentPermissionMode) => void;
   onFocusSession: (id: string) => void;
-  onSend: (text: string) => Promise<void>;
+  onSend: (text: string, attachments?: string[]) => Promise<void>;
   onCancel: () => void;
 }) {
   const t = useT();
@@ -878,7 +884,7 @@ function Composer({
     setDraft('');
     setFiles([]);
     setSending(true);
-    void onSend([text, block].filter(Boolean).join('\n\n'))
+    void onSend([text, block].filter(Boolean).join('\n\n'), attached)
       .catch(() => {
         // Nothing was accepted, so nothing is lost: give the words back - but
         // only into an empty composer, because anything typed in the meantime
@@ -1085,7 +1091,7 @@ function Conversation({
   loadError: string | null;
   onRetryLoad: () => void;
   onBack: () => void;
-  onSend: (text: string) => Promise<void>;
+  onSend: (text: string, attachments?: string[]) => Promise<void>;
   onCancel: () => void;
   onRespondApproval: (requestId: string, optionId: string | null) => void;
   onSetMode: (mode: AgentPermissionMode) => void;
@@ -1202,19 +1208,15 @@ function Conversation({
     setStick(true);
     const node = scrollRef.current;
     if (!node) return;
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      node.scrollTop = node.scrollHeight;
-    } else {
-      node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' });
-    }
+    node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' });
     pinnedTopRef.current = node.scrollHeight;
   }, [setStick]);
 
   /** Sending is an intent to see the answer, whatever the view was doing. */
   const send = useCallback(
-    async (text: string) => {
+    async (text: string, attachments?: string[]) => {
       setStick(true);
-      await onSend(text);
+      await onSend(text, attachments);
     },
     [onSend, setStick],
   );
@@ -1418,7 +1420,7 @@ export interface AgentPanelProps {
   onOpenTask: (id: string) => void;
   onBack: () => void;
   onCloseTask: (id: string) => void;
-  onSend: (text: string) => Promise<void>;
+  onSend: (text: string, attachments?: string[]) => Promise<void>;
   onCancel: () => void;
   onRespondApproval: (requestId: string, optionId: string | null) => void;
   onSetMode: (mode: AgentPermissionMode) => void;
