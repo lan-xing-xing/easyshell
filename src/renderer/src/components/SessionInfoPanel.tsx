@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import type { SessionHop, SessionInfo, SessionOrigin } from '@shared/types';
+import type { OsInfo, OsInfoField, SessionHop, SessionInfo, SessionOrigin } from '@shared/types';
 import { useT } from '../i18n';
 import type { TFn } from '../i18n';
-import { formatDateTime, formatMemory, formatPort } from '../lib/format';
+import { formatDateTime, formatMemory, formatPort, formatUptime } from '../lib/format';
+import { accessNotApplicable, distributionNotApplicable, missingMetadataKey } from '../lib/metadata';
 import { IconCopy, IconRefresh, IconTerminal } from './Icons';
 import { InfoGroup, InfoRow } from './InfoRows';
 import { LoadingSkeleton, Spinner } from './Loading';
@@ -35,6 +36,24 @@ function hopPosition(index: number, total: number): HopPosition {
   return index === 0 ? 'initial' : 'middle';
 }
 
+function MetadataRow({ field, info, value, label, probing = false, mono }: {
+  field: OsInfoField;
+  info?: OsInfo;
+  value?: string | null;
+  label?: string;
+  probing?: boolean;
+  mono?: boolean;
+}) {
+  const t = useT();
+  const raw = info?.[field];
+  return <InfoRow
+    label={t(`sessionInfo.${label ?? field}`)}
+    value={value ?? (typeof raw === 'string' ? raw : undefined)}
+    emptyText={t(missingMetadataKey(info, field, probing))}
+    mono={mono}
+  />;
+}
+
 function ChainHop({
   hop,
   position,
@@ -63,9 +82,9 @@ function ChainHop({
           <h4 className="chain-section-title">{t('sessionInfo.actualHost')}</h4>
           {identity ? (
             <dl className="info-list">
-              <InfoRow label={t('sessionInfo.hostname')} value={identity.hostname} mono />
-              <InfoRow label={t('sessionInfo.user')} value={identity.user} mono />
-              <InfoRow label={t('sessionInfo.ips')} value={identity.ips?.join(', ')} mono />
+              <MetadataRow field="hostname" info={identity} mono />
+              <MetadataRow field="user" info={identity} mono />
+              <MetadataRow field="ips" info={identity} value={identity.ips?.join(', ')} mono />
               {identity.os ? <InfoRow label={t('sessionInfo.os')} value={identity.os} /> : null}
               <InfoRow label={t('sessionInfo.identitySource')} value={t(`sessionInfo.identity.${identity.source}`)} />
             </dl>
@@ -167,6 +186,8 @@ export function SessionInfoPanel({
   );
   const chain = endpoint.chain;
   const current = chain.at(-1);
+  const missingAccess = t(accessNotApplicable(session) ? 'sessionInfo.missing.not-applicable' : 'sessionInfo.missing.not-observed');
+  const noDistribution = t(distributionNotApplicable(os) ? 'sessionInfo.missing.not-applicable' : missingMetadataKey(os, 'os', probing));
 
   return (
     <>
@@ -214,45 +235,39 @@ export function SessionInfoPanel({
             </InfoGroup>
             <InfoGroup title={t('sessionInfo.location')}>
               <InfoRow label={t('sessionInfo.displayName')} value={endpoint.displayName} />
-              <InfoRow label={t('sessionInfo.hostname')} value={current?.identity?.hostname ?? endpoint.hostname} mono />
-              <InfoRow label={t('sessionInfo.ips')} value={current?.identity?.ips?.join(', ') ?? os.ips?.join(', ')} mono />
-              <InfoRow label={t('sessionInfo.user')} value={current?.identity?.user ?? os.user} mono />
-              <InfoRow label={t('sessionInfo.accessHost')} value={current?.access ? current.access.host : endpoint.host} mono />
-              <InfoRow label={t('sessionInfo.accessPort')} value={formatPort(current?.access ? current.access.port : endpoint.port)} mono />
-              <InfoRow label={t('sessionInfo.accessUser')} value={current?.access?.username} mono />
-              <InfoRow label={t('sessionInfo.distribution')} value={endpoint.distribution} />
+              <MetadataRow field="hostname" info={os} value={current?.identity?.hostname ?? endpoint.hostname} probing={probing} mono />
+              <MetadataRow field="ips" info={os} value={current?.identity?.ips?.join(', ') ?? os.ips?.join(', ')} probing={probing} mono />
+              <MetadataRow field="user" info={os} value={current?.identity?.user ?? os.user} probing={probing} mono />
+              <InfoRow label={t('sessionInfo.accessHost')} value={current?.access ? current.access.host : endpoint.host} emptyText={missingAccess} mono />
+              <InfoRow label={t('sessionInfo.accessPort')} value={formatPort(current?.access ? current.access.port : endpoint.port)} emptyText={missingAccess} mono />
+              <InfoRow label={t('sessionInfo.accessUser')} value={current?.access?.username} emptyText={missingAccess} mono />
+              <InfoRow label={t('sessionInfo.distribution')} value={endpoint.distribution} emptyText={noDistribution} />
               <InfoRow label={t('sessionInfo.source')} value={t(`sessionInfo.source.${endpoint.source}`)} />
             </InfoGroup>
           </>
         ) : null}
 
         {section === 'system' ? (
-          probed ? (
+          probed || !probing ? (
             <InfoGroup title={t('sessionInfo.system')}>
-              <InfoRow label={t('sessionInfo.hostname')} value={os.hostname} />
-              <InfoRow label={t('sessionInfo.os')} value={os.os} />
-              <InfoRow label={t('sessionInfo.osVersion')} value={os.osVersion} />
-              <InfoRow label={t('sessionInfo.kernel')} value={os.kernel} mono />
-              <InfoRow label={t('sessionInfo.arch')} value={os.arch} mono />
-              <InfoRow label={t('sessionInfo.shell')} value={os.shell} mono />
-              <InfoRow label={t('sessionInfo.ips')} value={os.ips?.join(', ')} mono />
-              <InfoRow label={t('sessionInfo.cpu')} value={os.cpuCount ? String(os.cpuCount) : null} mono />
-              <InfoRow label={t('sessionInfo.memory')} value={formatMemory(os.memoryMb)} mono />
-              <InfoRow label={t('sessionInfo.timezone')} value={os.timezone} />
-              <InfoRow label={t('sessionInfo.probedAt')} value={formatDateTime(os.probedAt)} mono />
-              <InfoRow label={t('sessionInfo.probeChannel')} value={session.probe.channel} mono />
-              <InfoRow label={t('sessionInfo.probeError')} value={os.probeError} tone="danger" />
+              <MetadataRow field="hostname" info={os} probing={probing} />
+              <MetadataRow field="fqdn" info={os} probing={probing} />
+              <MetadataRow field="user" info={os} probing={probing} />
+              <MetadataRow field="os" info={os} probing={probing} />
+              <MetadataRow field="osVersion" info={os} probing={probing} />
+              <MetadataRow field="kernel" info={os} probing={probing} mono />
+              <MetadataRow field="arch" info={os} probing={probing} mono />
+              <MetadataRow field="shell" info={os} probing={probing} mono />
+              <MetadataRow field="ips" info={os} value={os.ips?.join(', ')} probing={probing} mono />
+              <MetadataRow field="cpuCount" label="cpu" info={os} value={os.cpuCount ? String(os.cpuCount) : null} probing={probing} mono />
+              <MetadataRow field="memoryMb" label="memory" info={os} value={formatMemory(os.memoryMb)} probing={probing} mono />
+              <MetadataRow field="uptimeSeconds" label="uptime" info={os} value={formatUptime(os.uptimeSeconds)} probing={probing} mono />
+              <MetadataRow field="timezone" info={os} probing={probing} />
+              <InfoRow label={t('sessionInfo.probedAt')} value={formatDateTime(os.probedAt)} emptyText={t('sessionInfo.missing.not-probed')} mono />
+              <InfoRow label={t('sessionInfo.probeChannel')} value={session.probe.channel ? t(`sessionInfo.channel.${session.probe.channel}`) : undefined} emptyText={t('sessionInfo.missing.not-probed')} />
+              {os.probeError ? <InfoRow label={t('sessionInfo.probeError')} value={os.probeError} tone="danger" /> : null}
             </InfoGroup>
-          ) : probing ? <LoadingSkeleton rows={11} /> : (
-            <div className="info-empty">
-              {session.probe.lastError || os.probeError ? <p role="alert">{session.probe.lastError ?? os.probeError}</p> : null}
-              <p>{t('sessionInfo.empty')}</p>
-              <button type="button" className="button" onClick={() => void refresh(session.id)}>
-                <IconRefresh size={14} />
-                {t('sessionInfo.refresh')}
-              </button>
-            </div>
-          )
+          ) : <LoadingSkeleton rows={14} />
         ) : null}
 
         {section === 'chain' ? (
@@ -271,7 +286,7 @@ export function SessionInfoPanel({
             {chain.length <= 1 ? (
               <div className="chain-note">
                 <p>{t('sessionInfo.chainEmpty')}</p>
-                <p>{t('sessionInfo.chainHint')}</p>
+                <p>{t(current?.access?.method === 'local' ? 'sessionInfo.chainLocalHint' : 'sessionInfo.chainHint')}</p>
               </div>
             ) : null}
             {session.probe.lastError ? <p className="chain-hint" role="status">{session.probe.lastError}</p> : null}

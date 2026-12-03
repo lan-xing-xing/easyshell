@@ -8,11 +8,13 @@ export function InfoRow({
   value,
   mono,
   tone,
+  emptyText,
 }: {
   label: string;
   value?: string | null;
   mono?: boolean;
   tone?: 'danger' | 'muted';
+  emptyText?: string;
 }) {
   const t = useT();
   const shown = value && value.length > 0 ? value : null;
@@ -25,7 +27,7 @@ export function InfoRow({
         data-empty={shown ? undefined : 'true'}
         data-tone={tone}
       >
-        {shown ?? t('common.none')}
+        {shown ?? emptyText ?? t('common.none')}
       </dd>
     </div>
   );

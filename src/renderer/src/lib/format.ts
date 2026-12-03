@@ -28,6 +28,15 @@ export function formatPort(port?: number): string | null {
   return typeof port === 'number' && Number.isFinite(port) ? String(port) : null;
 }
 
+/** Days and hh:mm:ss, without interpreting a duration as a date. */
+export function formatUptime(seconds?: number): string | null {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return null;
+  const total = Math.floor(seconds);
+  const days = Math.floor(total / 86400);
+  const clock = `${pad(Math.floor(total / 3600) % 24)}:${pad(Math.floor(total / 60) % 60)}:${pad(total % 60)}`;
+  return days ? `${days}d ${clock}` : clock;
+}
+
 export function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (typeof error === 'string') return error;
