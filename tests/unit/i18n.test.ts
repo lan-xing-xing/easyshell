@@ -18,6 +18,34 @@ describe('catalog parity', () => {
       expect(placeholders(zhValue), key).toEqual(placeholders(value));
     }
   });
+
+  /*
+   * The catalog is a list of labels and one-line hints, not prose: a full stop at
+   * the end reads as a cut-off sentence, and one in the middle reads as two
+   * labels that were joined by accident. Clauses are separated by a semicolon.
+   */
+  it('never ends a line with a full stop', () => {
+    const offenders: string[] = [];
+    for (const [locale, catalog] of [['zh', zh], ['en', en]] as const) {
+      for (const [key, value] of Object.entries(catalog)) {
+        if (typeof value === 'string' && /[.\u3002]$/.test(value)) offenders.push(`${key} (${locale})`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it('keeps clauses apart with a semicolon, not a full stop', () => {
+    const offenders: string[] = [];
+    for (const [locale, catalog] of [['zh', zh], ['en', en]] as const) {
+      for (const [key, value] of Object.entries(catalog)) {
+        if (typeof value !== 'string') continue;
+        // "e.g." and "i.e." are abbreviations, not the end of a sentence.
+        const body = value.slice(0, -1).replace(/\be\.g\.|\bi\.e\./g, '');
+        if (body.includes('\u3002') || /\.\s/.test(body)) offenders.push(`${key} (${locale})`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
 });
 
 describe('translate', () => {

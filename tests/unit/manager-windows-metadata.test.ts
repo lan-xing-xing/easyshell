@@ -135,7 +135,7 @@ describe('Windows session metadata', () => {
       manager.write(id, 'ssh root@192.0.2.2\r');
       output("\r\nroot@192.0.2.2's password: ");
       const pending = await manager.probe(id);
-      expect(pending?.os.probeError).toContain('confirmed shell prompt');
+      expect(pending?.os.probeError).toBe('sessionInfo.reason.loginPending');
       expect(mock.write).toHaveBeenCalledTimes(1);
       manager.write(id, 'test-password\r');
       output('\r\nWelcome to Ubuntu 22.04.5 LTS (GNU/Linux 5.15.0-185-generic x86_64)\r\nLast login: Monday\r\nroot@first:~# ');
@@ -231,7 +231,7 @@ it('keeps POSIX probe commands out of a nested Windows shell', async () => {
   manager.write(id, 'ssh bob@192.0.2.9\r');
   output('\r\nbob@windows-host C:\\Users\\bob> ');
   await manager.probe(id);
-  expect(manager.get(id)?.probe.lastError).toContain('cannot be probed');
+  expect(manager.get(id)?.probe.lastError).toBe('sessionInfo.reason.shellNotProbed');
   expect(mock.write).toHaveBeenCalledTimes(1);
   expect(mock.probe).toHaveBeenCalledTimes(1);
 });

@@ -955,7 +955,7 @@ export class SessionManager {
     await this.refreshProbe(runtime);
     if (runtime.closed) return null;
     if (runtime.info.metadata.endpoint.chain.at(-1) !== hop) {
-      return { ...runtime.info.metadata, os: { ...runtime.info.metadata.os, probeError: 'terminal location changed during the refresh' } };
+      return { ...runtime.info.metadata, os: { ...runtime.info.metadata.os, probeError: 'sessionInfo.reason.locationChanged' } };
     }
     return this.snapshot(runtime).metadata;
   }
@@ -2071,11 +2071,11 @@ export class SessionManager {
   ): Promise<void> {
     const backend = runtime.backend;
     if (!backend || runtime.info.status !== 'connected') {
-      this.probeFailed(runtime, 'the terminal is not connected');
+      this.probeFailed(runtime, 'sessionInfo.reason.notConnected');
       return;
     }
     if (runtime.candidate) {
-      this.probeFailed(runtime, 'the SSH login has not returned to a confirmed shell prompt');
+      this.probeFailed(runtime, 'sessionInfo.reason.loginPending');
       return;
     }
 
@@ -2084,7 +2084,7 @@ export class SessionManager {
         const info = await backend.probe();
         if (!isCurrent() || runtime.candidate || this.needsShellProbe(runtime)) return;
         if (!probeLooksValid(info)) {
-          this.probeFailed(runtime, 'native system APIs returned no usable data');
+          this.probeFailed(runtime, 'sessionInfo.reason.noNativeData');
           return;
         }
         // Local OS APIs are authoritative; a title like C:\\Users is not.
@@ -2098,7 +2098,7 @@ export class SessionManager {
         this.probeSucceeded(runtime);
         return;
       }
-      let error = 'probe returned no usable data';
+      let error = 'sessionInfo.reason.noProbeData';
       for (const shell of this.probeAttempts(runtime)) {
         const result = await backend.exec(shell === 'posix' ? posixProbeScript() : windowsProbeScript(), {
           shell, timeoutMs: 15_000, signal,
@@ -2125,13 +2125,13 @@ export class SessionManager {
         return;
       }
       if (!this.needsShellProbe(runtime)) {
-        this.probeFailed(runtime, runtime.candidate ? 'the SSH login is still in progress' : error);
+        this.probeFailed(runtime, runtime.candidate ? 'sessionInfo.reason.loginInProgress' : error);
         return;
       }
     }
 
     if (!this.currentShellIsPosix(runtime) || runtime.candidate) {
-      this.probeFailed(runtime, 'the current shell cannot be probed yet');
+      this.probeFailed(runtime, 'sessionInfo.reason.shellNotProbed');
       return;
     }
     const result = await this.execViaShell(runtime.info.id, posixProbeScript(), 8000, {
@@ -2139,12 +2139,12 @@ export class SessionManager {
     });
     if (!isCurrent()) return;
     if (runtime.candidate) {
-      this.probeFailed(runtime, 'the terminal changed while the probe was running');
+      this.probeFailed(runtime, 'sessionInfo.reason.terminalChanged');
       return;
     }
     const info = parseProbeOutput(result.stdout);
     if (result.timedOut || result.code !== 0 || !probeLooksValid(info)) {
-      this.probeFailed(runtime, result.stderr || 'the shell probe returned no usable data');
+      this.probeFailed(runtime, result.stderr || 'sessionInfo.reason.noProbeData');
       return;
     }
     runtime.info.metadata.os = { ...info };

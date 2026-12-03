@@ -37,6 +37,7 @@ import { LocaleProvider, tWith } from './i18n';
 import type { TFn } from './i18n';
 import { copyText } from './lib/clipboard';
 import { errorMessage } from './lib/format';
+import { probeReasonText } from './lib/metadata';
 import { mergeSettings } from './lib/settings';
 import { activeScheme, applyScheme, initialScheme, rememberAppearance } from './lib/theme';
 import { LoadingSkeleton, LoadingStatus, Spinner, StartupScreen } from './components/Loading';
@@ -242,6 +243,12 @@ export function App({ fontsReady = true }: { fontsReady?: boolean }) {
     applyScheme(scheme);
     if (settings) rememberAppearance(settings.appearance);
   }, [scheme, settings?.appearance]);
+
+  // The document language follows the interface language, not the machine:
+  // hyphenation, the spell checker and screen readers all read it.
+  useEffect(() => {
+    document.documentElement.lang = locale === 'zh' ? 'zh-CN' : 'en';
+  }, [locale]);
 
   useEffect(() => {
     const query = window.matchMedia('(prefers-color-scheme: dark)');
@@ -772,7 +779,7 @@ export function App({ fontsReady = true }: { fontsReady?: boolean }) {
       try {
         const metadata = await getBridge().probeSession(id);
         if (!metadata || metadata.os.probeError) {
-          const message = metadata?.os.probeError ?? tRef.current('sessionInfo.noSession');
+          const message = probeReasonText(metadata?.os.probeError, tRef.current) ?? tRef.current('sessionInfo.noSession');
           pushToast(tRef.current('notice.probeRefreshFailed', { message }), 'warn');
         } else {
           pushToast(tRef.current('notice.probeRefreshed'), 'info');
