@@ -229,6 +229,13 @@
    */
   scrollbar-width: none;
   /*
+   * A row that is revealed by focus (the rename field) or by a new sibling is
+   * scrolled against this edge. Without a gutter the reveal aligns the field's
+   * own box, which sits 2px inside the row, so the row's rounded top is cut off
+   * by the scroll port. The padding reserves that room for the whole row.
+   */
+  scroll-padding-block: 4px;
+  /*
    * The selected row's bookmark is painted 8px to the left of the row, so the
    * list keeps a band of padding for it: overflow clips at the padding box, not
    * at the content box.
@@ -427,14 +434,26 @@ body .side-row-wrap[data-landed='true'] .side-row {
 .side-rename {
   flex: 1 1 auto;
   min-width: 0;
-  height: calc(var(--sidebar-row-height) - 4px);
-  margin: 2px 0;
+  /*
+   * The field takes the whole box of the row it replaces. It used to sit 2px
+   * inside that box, and the scroll port clips at the row's edge: in the focused
+   * state those 2px were the part of the row that went missing at the top.
+   */
+  height: var(--sidebar-row-height);
+  margin: 0;
   padding: 0 8px;
   border: 0;
   border-radius: 9px;
+  /* A field, not a row that lost its paint: the ring is what says "editable". */
   background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
   color: var(--text);
   font-size: 13px;
+}
+
+.side-rename:focus {
+  box-shadow: inset 0 0 0 1px var(--accent);
+  outline: none;
 }
 
 /* ---------------------------------------------------------------- workspace */
