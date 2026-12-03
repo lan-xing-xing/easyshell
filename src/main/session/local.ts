@@ -86,7 +86,11 @@ export async function startLocalSession(
   const pty = await loadPty();
   handlers.onStatus('connecting');
 
-  const term = pty.spawn(plan.file, plan.args, {
+  // ConPTY's executable lookup does not add .exe like an interactive Windows
+  // shell does. Keep bare profile commands such as `pwsh` usable here too.
+  const file = process.platform === 'win32' && /(?:^|[\\/])(?:pwsh|powershell|cmd|wt|windowsterminal|nu|bash|sh|zsh|fish)$/i.test(plan.file)
+    ? `${plan.file}.exe` : plan.file;
+  const term = pty.spawn(file, plan.args, {
     name: 'xterm-256color',
     cols,
     rows,

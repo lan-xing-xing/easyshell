@@ -94,7 +94,7 @@ function ChainHop({
             <InfoRow label={t('sessionInfo.accessMethod')} value={t(`sessionInfo.method.${access?.method ?? 'unknown'}`)} />
             {access ? <InfoRow label={t('sessionInfo.origin')} value={t(`sessionInfo.via.${access.via}`)} /> : null}
             {access?.host ? <InfoRow label={t('sessionInfo.accessHost')} value={access.host} mono /> : null}
-            {access?.port ? <InfoRow label={t('sessionInfo.accessPort')} value={formatPort(access.port)} mono /> : null}
+            {access?.port || access?.method === 'ssh' ? <InfoRow label={t('sessionInfo.accessPort')} value={formatPort(access.port)} emptyText={t('sessionInfo.missing.not-observed')} mono /> : null}
             {access?.username ? <InfoRow label={t('sessionInfo.accessUser')} value={access.username} mono /> : null}
             {access?.distribution ? <InfoRow label={t('sessionInfo.distribution')} value={access.distribution} /> : null}
           </dl>

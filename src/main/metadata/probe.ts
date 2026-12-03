@@ -7,6 +7,7 @@
  * the user is looking at.
  */
 
+import { stripVTControlCharacters } from 'node:util';
 import type { OsInfo, OsInfoField, OsInfoUnavailable } from '../../shared/types';
 import { OS_INFO_FIELDS, withAvailability } from '../../shared/os-info';
 
@@ -126,7 +127,10 @@ export function parseProbeOutput(text: string): OsInfo {
   const info: OsInfo = {};
   let memoryKb: number | undefined;
 
-  for (const rawLine of text.split(/\r?\n/)) {
+  // ConPTY may colour every field and clear the rest of each row. Those bytes
+  // describe the display, never the value (especially CPU/memory numbers).
+  const plain = stripVTControlCharacters(text.replace(/\x1b\[(?:\d+;)?1[Hf]/g, '\n'));
+  for (const rawLine of plain.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
     const index = line.indexOf('=');
