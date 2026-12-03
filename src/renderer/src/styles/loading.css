@@ -45,12 +45,12 @@
 .loading-block-detail { width: 15%; margin-left: auto; }
 .loading-skeleton-row:nth-child(2n) .loading-block-text { width: 32%; }
 .loading-skeleton-files .loading-skeleton-content { gap: 1px; }
-.loading-skeleton-files .loading-skeleton-row { min-height: 28px; gap: 8px; }
+.loading-skeleton-files .loading-skeleton-row { min-height: 32px; gap: 9px; }
 .sftp-list > .loading-skeleton-files { padding: 0 8px; }
 .loading-skeleton-files .loading-block-leading { width: 16px; height: 16px; }
 .loading-skeleton-cards { padding: 0; }
 .loading-skeleton-cards .loading-skeleton-content { grid-template-columns: repeat(auto-fill, minmax(214px, 1fr)); gap: 8px; }
-.loading-skeleton-cards .loading-skeleton-row { flex-direction: column; align-items: flex-start; padding: 16px; min-height: 130px; border: 1px solid var(--border); border-radius: var(--radius-control); }
+.loading-skeleton-cards .loading-skeleton-row { flex-direction: column; align-items: flex-start; padding: 16px; min-height: 130px; border: 0; border-radius: var(--radius-control); }
 .loading-skeleton-cards .loading-block-text { width: 85%; }
 .loading-skeleton-cards .loading-block-detail { width: 60%; margin: 0; }
 .loading-skeleton-terminal .loading-skeleton-row { justify-content: flex-start; }
@@ -61,7 +61,7 @@
 .terminal-loading .loading-status { margin: 20px; color: var(--terminal-fg); }
 .terminal-loading .loading-error { pointer-events: auto; }
 .terminal-opening { position: absolute; top: 12px; right: 16px; z-index: 3; padding: 8px 12px; border-radius: var(--radius-control); background: var(--surface); }
-.startup-screen { height: 100%; display: flex; gap: var(--shell-gap); padding: 10px; background: var(--canvas); }
+.startup-screen { height: 100%; display: flex; gap: var(--shell-gap); padding: var(--shell-gap); background: var(--canvas); }
 .startup-rail { width: var(--sidebar-width); flex: none; }
 .startup-sheet { width: var(--sheet-width); flex: none; }
 .startup-rail, .startup-sheet { border-radius: var(--radius-card); background: var(--surface); padding-top: 36px; }

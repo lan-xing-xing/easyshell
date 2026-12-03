@@ -182,7 +182,7 @@ export function PortForwardEditor({
         {/*
          * What is wrong belongs to the line, not to one narrow column: an error
          * under a 82px port field wraps into a paragraph and pushes the row out
-         * of alignment. The fields carry the red border; the sentence sits here.
+         * of alignment. The fields carry the error tint; the sentence sits here.
          */}
         {messages.length > 0 ? (
           <p className="field-error" role="alert">

@@ -73,7 +73,7 @@ export function applyScheme(scheme: ColorScheme): void {
   // the scheme's lightness instead of hardcoding a colour per component.
   style.setProperty(
     '--shadow-color',
-    scheme.mode === 'dark' ? 'rgba(0, 0, 0, 0.45)' : 'rgba(30, 30, 40, 0.14)',
+    scheme.mode === 'dark' ? 'rgba(0, 0, 0, 0.4)' : 'rgba(35, 55, 90, 0.12)',
   );
   style.setProperty(
     '--scrim',

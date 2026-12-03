@@ -42,6 +42,7 @@ type SessionEntry =
 export interface SidebarProps {
   /** True when the renderer runs against the in-memory demo bridge. */
   demo: boolean;
+  settingsOpen: boolean;
   /** Local shell profiles from settings: one launcher each. */
   shells: ShellProfile[];
   /** WSL distributions detected on this machine. */
@@ -281,6 +282,7 @@ function WorkspaceBlock({
  */
 export function Sidebar({
   demo,
+  settingsOpen,
   shells,
   wslDistributions,
   profiles,
@@ -361,7 +363,7 @@ export function Sidebar({
       <header className="sidebar-head">
         <div className="titlebar sidebar-brand">
           <span className="brand-tile" aria-hidden="true">
-            <BrandMark size={20} />
+            <BrandMark size={23} />
           </span>
           <span className="brand-name">{t('app.name')}</span>
           {demo ? (
@@ -510,7 +512,7 @@ export function Sidebar({
       </div>
 
       <footer className="sidebar-foot">
-        <button type="button" className="foot-button" onClick={onOpenSettings}>
+        <button type="button" className="foot-button" aria-current={settingsOpen ? 'page' : undefined} onClick={onOpenSettings}>
           <IconSettings size={16} />
           <span className="foot-label">{t('sidebar.settings')}</span>
         </button>

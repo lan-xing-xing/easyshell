@@ -32,8 +32,8 @@ export function resolveAppIcon(): string | undefined {
  * where the working column reaches its own floor, with the sheet docked beside
  * it.
  */
-const SHELL_GAP = 10;
-const SIDEBAR_WIDTH = 268;
+const SHELL_GAP = 11;
+const SIDEBAR_WIDTH = 274;
 const WORK_COLUMN_MIN_WIDTH = 560;
 const SHEET_WIDTH = 400;
 const MIN_WINDOW_WIDTH =

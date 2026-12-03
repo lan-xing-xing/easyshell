@@ -1,23 +1,20 @@
 /*
  * Design tokens.
  *
- * The shell reads as one calm sheet of paper: a tinted canvas, white cards with
- * a single hairline border, and a dark terminal card that anchors the right
- * side. Every surface is built from these values, so the whole app moves
+ * The shell reads as one calm sheet of paper: a tinted canvas, borderless cards
+ * with soft shadows, and a dark terminal that anchors the workspace.
+ * Every surface is built from these values, so the whole app moves
  * together when the scheme changes.
  */
 :root {
   /* Radii: chips inside rows, controls, menus, then cards. */
-  --radius-chip: 7px;
-  --radius-control: 9px;
-  /*
-   * Text fields and dropdown triggers: half a control radius, so a field reads
-   * as a line of text you type into rather than as a button you press.
-   */
-  --radius-field: calc(var(--radius-control) / 2);
-  --radius-menu: 12px;
-  --radius-surface: 14px;
-  --radius-card: 16px;
+  --radius-chip: 8px;
+  --radius-control: 10px;
+  /* Fields stay slightly squarer than buttons and nested cards. */
+  --radius-field: 8px;
+  --radius-menu: 14px;
+  --radius-surface: 16px;
+  --radius-card: 20px;
 
   /* Motion. Fast enough to feel like feedback, never like waiting. */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
@@ -27,22 +24,24 @@
   --dur-press: 140ms;
 
   /* Metrics. */
-  --tabbar-height: 38px;
-  --tab-height: 30px;
-  --stage-gap: 6px;
-  --sidebar-width: 268px;
+  --tabbar-height: 42px;
+  --tab-height: 33px;
+  --stage-gap: 7px;
+  --sidebar-width: 274px;
+  --sidebar-row-height: 38px;
+  --sidebar-row-gap: 2px;
   /* How many session rows fit before that list starts scrolling. */
   --session-rows: 7;
   /* Collapsed: the icons keep their rows, the labels are gone. */
-  --sidebar-width-collapsed: 56px;
-  --shell-gap: 10px;
+  --sidebar-width-collapsed: 60px;
+  --shell-gap: 11px;
   /*
    * macOS only: the band at the top of the window that belongs to the traffic
    * lights. Zero everywhere else, where the window buttons live in the stage
    * row; the shell reads it as extra top padding.
    */
   --titlebar-strip: 0px;
-  --field-height: 30px;
+  --field-height: 33px;
   /*
    * Width of the docked right sheet. Its tab row is pinned to this edge, so the
    * two must be read from the same number.
@@ -61,10 +60,22 @@
   --work-column-min-width: 560px;
 
   /*
-   * How far a divider stops short of the surface's edges. One number for every
-   * hairline in the app, so panels, docks and dialogs read as one family.
+   * How far a divider stops short of each surface edge, along either axis.
+   * Nested content uses a smaller inset in dividers.css, inside its own padding.
    */
-  --divider-inset: 16px;
+  --divider-inset: 18px;
+
+  /* A shared hierarchy for headings, labels and supporting text. */
+  --text-caption: 10.75px;
+  --text-small: 11.5px;
+  --text-body: 12.75px;
+  --text-label: 13.5px;
+  --text-title: 16px;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-heading: 650;
+  --surface-subtle: color-mix(in srgb, var(--canvas) 50%, var(--surface));
+  --focus-ring: 0 0 0 3px var(--accent-wash);
 
   /*
    * The app's own faces, shipped with it: Noto Sans for Latin/Greek/Cyrillic
@@ -80,12 +91,18 @@
   --font-mono: 'Sarasa Mono SC', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 
   --shadow-raised:
-    0 22px 44px -24px var(--shadow-color),
-    0 2px 8px -3px var(--shadow-color);
+    0 16px 48px -12px var(--shadow-color),
+    0 4px 12px -4px var(--shadow-color);
   --shadow-card:
-    0 1px 2px -1px var(--shadow-color),
-    0 10px 26px -20px var(--shadow-color);
-  --shadow-terminal: 0 24px 60px -34px rgba(12, 18, 32, 0.55);
+    0 2px 4px -2px var(--shadow-color),
+    0 12px 32px -16px var(--shadow-color);
+  --shadow-control: 0 1px 3px -1px var(--shadow-color);
+  --shadow-terminal: 0 12px 32px -16px var(--shadow-color);
+}
+
+/* Borderless groups need a visible fill against the light panel surface. */
+:root[data-scheme-mode='light'] {
+  --surface-subtle: color-mix(in srgb, var(--border) 70%, var(--surface));
 }
 
 *,
@@ -107,7 +124,7 @@ body {
   color: var(--text);
   font-family: var(--font-ui);
   font-size: 13px;
-  line-height: 1.45;
+  line-height: 1.475;
   -webkit-font-smoothing: antialiased;
   user-select: none;
 }
@@ -163,8 +180,13 @@ textarea {
 
 :focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: 1px;
-  border-radius: 4px;
+  outline-offset: 3px;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-faint);
+  opacity: 1;
 }
 
 .tnum {

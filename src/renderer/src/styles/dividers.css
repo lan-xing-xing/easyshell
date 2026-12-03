@@ -1,0 +1,45 @@
+/*
+ * Dividers are inset strokes, never the edge of a surface. Backgrounds keep
+ * their geometry independent of content flow and scrolling.
+ */
+.connections-page > .settings-page-head,
+.modal-header,
+.modal-footer,
+.connections-foot,
+.settings-block,
+.settings-plugin-config,
+.info-group + .info-group,
+.agent-markdown blockquote {
+  background-image: linear-gradient(var(--border), var(--border));
+  background-repeat: no-repeat;
+  background-size: calc(100% - var(--divider-inset) * 2) 1px;
+}
+
+.connections-page > .settings-page-head,
+.modal-header {
+  background-position: center bottom;
+}
+
+.modal-footer,
+.connections-foot,
+.settings-block,
+.settings-plugin-config,
+.info-group + .info-group {
+  background-position: center top;
+}
+
+/* These groups already sit inside padded content; give the rule its own inset. */
+.settings-block,
+.settings-plugin-config,
+.info-group + .info-group {
+  background-size: calc(100% - 16px) 1px;
+}
+
+.agent-markdown blockquote {
+  background-position: left center;
+  background-size: 2px calc(100% - 8px);
+}
+
+.modal-paste .modal-footer {
+  background-image: none;
+}

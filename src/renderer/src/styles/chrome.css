@@ -59,7 +59,7 @@
   width: var(--sidebar-width);
   min-height: 0;
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-card);
   overflow: hidden;
@@ -67,7 +67,7 @@
 
 .sidebar-head {
   flex: none;
-  padding: 14px 14px 2px;
+  padding: 18px 18px 8px;
 }
 
 /* Still a window drag region: the logo is the top-left corner of the window. */
@@ -78,7 +78,7 @@
 .sidebar-brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 11px;
   min-width: 0;
 }
 
@@ -100,9 +100,9 @@
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
-  font-size: 18px;
-  font-weight: 600;
-  letter-spacing: -0.015em;
+  font-size: 20px;
+  font-weight: var(--weight-heading);
+  letter-spacing: -0.035em;
   color: var(--text);
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -117,8 +117,9 @@
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--warning);
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: 5px;
+  background: color-mix(in srgb, var(--warning) 8%, var(--surface));
 }
 
 /*
@@ -129,10 +130,10 @@
 .sidebar-scroll {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 20px;
   flex: 1 1 auto;
   min-height: 0;
-  padding: 10px 10px 14px;
+  padding: 10px 12px 14px;
   overflow: hidden;
 }
 
@@ -149,7 +150,7 @@
 }
 
 .side-section[data-section='sessions'] .side-list {
-  max-height: calc(var(--session-rows) * 36px + (var(--session-rows) - 1) * 1px);
+  max-height: calc(var(--session-rows) * var(--sidebar-row-height) + (var(--session-rows) - 1) * var(--sidebar-row-gap));
 }
 
 /* Workspaces: the leftover height, scrolled inside itself. */
@@ -166,12 +167,12 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 2px 4px 6px 8px;
+  padding: 0 4px 6px 8px;
 }
 
 .side-title {
-  font-size: 13.5px;
-  font-weight: 600;
+  font-size: 13.75px;
+  font-weight: var(--weight-semibold);
   letter-spacing: -0.005em;
   color: var(--text);
 }
@@ -216,7 +217,7 @@
 .side-list {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: var(--sidebar-row-gap);
   flex: 0 1 auto;
   min-height: 0;
   overflow-y: auto;
@@ -228,12 +229,12 @@
    */
   scrollbar-width: none;
   /*
-   * The selected row's bookmark is painted 10px to the left of the row, so the
+   * The selected row's bookmark is painted 8px to the left of the row, so the
    * list keeps a band of padding for it: overflow clips at the padding box, not
    * at the content box.
    */
-  margin: 0 -10px;
-  padding: 0 10px;
+  margin: 0 -12px;
+  padding: 0 12px;
 }
 
 .side-list::-webkit-scrollbar {
@@ -258,11 +259,11 @@
 .side-row-wrap::before {
   content: '';
   position: absolute;
-  left: -10px;
-  top: 7px;
-  bottom: 7px;
+  left: -8px;
+  top: 9px;
+  bottom: 9px;
   width: 3px;
-  border-radius: 0 3px 3px 0;
+  border-radius: 3px;
   background: var(--accent);
   opacity: 0;
   transition: opacity var(--dur-press) ease-out;
@@ -275,7 +276,7 @@
 /*
  * The carried row is a fixed-position copy of the original (see
  * `lib/inventoryDrag.ts`): it keeps the row's look but lifts off the list with a
- * surface, a hairline and a shadow, and follows the pointer without easing —
+ * surface and a shadow, and follows the pointer without easing —
  * a transition there would make it lag behind the hand. The row it left keeps
  * its slot and is merely hidden.
  */
@@ -289,26 +290,24 @@
   transform: none;
   background: var(--surface);
   box-shadow:
-    0 12px 24px -18px var(--shadow-color),
-    0 0 0 1px var(--border);
+    0 12px 24px -18px var(--shadow-color);
   cursor: grabbing;
 }
 
 .side-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 11px;
   flex: 1 1 auto;
   min-width: 0;
-  height: 36px;
-  padding: 0 30px 0 8px;
-  border-radius: 9px;
+  height: var(--sidebar-row-height);
+  padding: 0 28px 0 8px;
+  border-radius: var(--radius-control);
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--text-label);
   text-align: left;
   transition:
     background-color var(--dur-press) ease-out,
-    /* Only the row that just landed changes its shadow. */
     box-shadow var(--dur-in) var(--ease-out),
     transform var(--dur-press) var(--ease-out);
 }
@@ -324,7 +323,7 @@ body[data-row-dragging] .side-row:hover {
 
 /*
  * The row that just landed arrives wearing the lift it had in flight — the same
- * surface, hairline and shadow as the carried copy — with no transition, so the
+ * surface and shadow as the carried copy — with no transition, so the
  * hand-off is one continuous object. It is released a frame or two later
  * (`settle`), which is when the ordinary row transitions fade it back into a
  * plain row. Declared after the hover rules so the lift wins while it is held.
@@ -332,8 +331,7 @@ body[data-row-dragging] .side-row:hover {
 body .side-row-wrap[data-landed='true'] .side-row {
   background: var(--surface);
   box-shadow:
-    0 12px 24px -18px var(--shadow-color),
-    0 0 0 1px var(--border);
+    0 12px 24px -18px var(--shadow-color);
   transition: none;
 }
 
@@ -343,16 +341,22 @@ body .side-row-wrap[data-landed='true'] .side-row {
 
 .side-row-wrap[data-selected='true'] .side-row {
   background: var(--accent-wash);
+  font-weight: var(--weight-medium);
 }
 
 .side-row-icon {
   display: grid;
   place-items: center;
   flex: none;
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   color: var(--text-muted);
   transition: color var(--dur-press) ease-out;
+}
+
+.side-row-icon > svg {
+  width: 18px;
+  height: 18px;
 }
 
 .side-row-wrap[data-selected='true'] .side-row-icon {
@@ -370,14 +374,14 @@ body .side-row-wrap[data-landed='true'] .side-row {
 .side-badge {
   flex: none;
   padding: 0 6px;
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: var(--radius-chip);
-  background: var(--hover);
-  color: var(--text-faint);
-  font-size: 10.5px;
-  font-weight: 500;
-  line-height: 17px;
-  letter-spacing: 0.01em;
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+  font-size: var(--text-caption);
+  font-weight: 400;
+  line-height: 18px;
+  letter-spacing: 0;
 }
 .side-more {
   position: absolute;
@@ -423,15 +427,14 @@ body .side-row-wrap[data-landed='true'] .side-row {
 .side-rename {
   flex: 1 1 auto;
   min-width: 0;
-  height: 32px;
+  height: calc(var(--sidebar-row-height) - 4px);
   margin: 2px 0;
   padding: 0 8px;
-  border: 1px solid var(--accent);
+  border: 0;
   border-radius: 9px;
   background: var(--surface);
   color: var(--text);
   font-size: 13px;
-  outline: none;
 }
 
 /* ---------------------------------------------------------------- workspace */
@@ -439,11 +442,16 @@ body .side-row-wrap[data-landed='true'] .side-row {
 .ws {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: var(--sidebar-row-gap);
+}
+
+.ws + .ws {
+  margin-top: 6px;
 }
 
 .ws-head {
   padding-right: 30px;
+  font-weight: var(--weight-medium);
 }
 
 /*
@@ -486,15 +494,15 @@ body .side-row-wrap[data-landed='true'] .side-row {
 .ws-body {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  padding-left: 12px;
+  gap: var(--sidebar-row-gap);
+  padding-left: 16px;
 }
 
 .ws-body .side-row {
-  height: 34px;
-  gap: 8px;
+  height: 37px;
+  gap: 9px;
   padding-left: 6px;
-  font-size: 12.5px;
+  font-size: 13.25px;
 }
 
 /* ------------------------------------------------------------------ empty */
@@ -525,17 +533,17 @@ body .side-row-wrap[data-landed='true'] .side-row {
 
 .sidebar-foot {
   flex: none;
-  padding: 6px 10px 12px;
+  padding: 10px 12px 12px;
 }
 
 .foot-button {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 11px;
   width: 100%;
-  height: 34px;
+  height: 37px;
   padding: 0 10px;
-  border-radius: 9px;
+  border-radius: var(--radius-control);
   color: var(--text-muted);
   font-size: 13px;
   transition:
@@ -546,6 +554,12 @@ body .side-row-wrap[data-landed='true'] .side-row {
 .foot-button:hover {
   background: var(--hover);
   color: var(--text);
+}
+
+.foot-button[aria-current='page'] {
+  background: var(--accent-wash);
+  color: var(--accent);
+  font-weight: var(--weight-medium);
 }
 
 .foot-button:active {
@@ -560,6 +574,11 @@ body .side-row-wrap[data-landed='true'] .side-row {
  * carries a title, and the panel's own menu (right click) still works.
  */
 .app-shell[data-sidebar='collapsed'] .sidebar {
+  /*
+   * The rail's rows stop short of both edges, so a hover or selection fill
+   * reads as a pill inside the rail instead of a band glued to its borders.
+   */
+  --rail-inset: 8px;
   width: var(--sidebar-width-collapsed);
 }
 
@@ -578,7 +597,7 @@ body .side-row-wrap[data-landed='true'] .side-row {
 }
 
 .app-shell[data-sidebar='collapsed'] .sidebar-head {
-  padding: 14px 0 2px;
+  padding: 18px 0 8px;
 }
 
 .app-shell[data-sidebar='collapsed'] .sidebar-brand {
@@ -600,7 +619,6 @@ body .side-row-wrap[data-landed='true'] .side-row {
  */
 .app-shell[data-sidebar='collapsed'] .side-section + .side-section {
   padding-top: 21px;
-  border-top: 0;
   background-image: linear-gradient(var(--border-strong), var(--border-strong));
   background-repeat: no-repeat;
   background-position: center 10px;
@@ -612,10 +630,10 @@ body .side-row-wrap[data-landed='true'] .side-row {
   display: none;
 }
 
-/* Collapsed, the rail has no side padding for the list band to line up with. */
+/* Collapsed, the list keeps a gutter so no fill touches the rail's edges. */
 .app-shell[data-sidebar='collapsed'] .side-list {
   margin: 0;
-  padding: 0;
+  padding: 0 var(--rail-inset);
 }
 
 .app-shell[data-sidebar='collapsed'] .side-head {
@@ -630,11 +648,11 @@ body .side-row-wrap[data-landed='true'] .side-row {
 
 .app-shell[data-sidebar='collapsed'] .side-row,
 .app-shell[data-sidebar='collapsed'] .ws-body .side-row {
-  /* Full rail width: the icon is centred, the hit target stays honest, and the
-     hover fill does not become a small floating pill. */
+  /* The row fills the list's gutter box: the fill reads as a pill that stops
+     short of both edges, while the icon stays on the rail's centre line. */
   justify-content: center;
   gap: 0;
-  height: 36px;
+  height: var(--sidebar-row-height);
   padding: 0;
 }
 
@@ -642,9 +660,9 @@ body .side-row-wrap[data-landed='true'] .side-row {
   justify-content: center;
 }
 
-/* The selection bookmark was hanging off the panel padding, which is gone. */
+/* The bookmark moves into the gutter the row no longer covers. */
 .app-shell[data-sidebar='collapsed'] .side-row-wrap::before {
-  left: 0;
+  left: calc(3px - var(--rail-inset));
 }
 
 .app-shell[data-sidebar='collapsed'] .ws-body {
@@ -656,7 +674,7 @@ body .side-row-wrap[data-landed='true'] .side-row {
 }
 
 .app-shell[data-sidebar='collapsed'] .sidebar-foot {
-  padding: 6px 0 12px;
+  padding: 6px var(--rail-inset) 12px;
 }
 
 .app-shell[data-sidebar='collapsed'] .foot-button {
@@ -692,7 +710,7 @@ body .side-row-wrap[data-landed='true'] .side-row {
    */
   --head-gap: 8px;
   /* One width for both side toggles, so the two ends of the row agree. */
-  --head-button-width: 34px;
+  --head-button-width: 35px;
   --head-lead: calc(var(--head-button-width) + var(--head-gap));
   display: flex;
   align-items: center;
@@ -716,8 +734,8 @@ body .side-row-wrap[data-landed='true'] .side-row {
   place-items: center;
   flex: none;
   width: var(--head-button-width);
-  height: 30px;
-  border-radius: 8px;
+  height: var(--tab-height);
+  border-radius: var(--radius-control);
   color: var(--text-muted);
   transition:
     background-color var(--dur-press) ease-out,
@@ -731,6 +749,12 @@ body .side-row-wrap[data-landed='true'] .side-row {
  */
 .rail-toggle {
   -webkit-app-region: no-drag;
+}
+
+.rail-toggle > svg,
+.window-button > svg {
+  width: 16px;
+  height: 16px;
 }
 
 .rail-toggle:hover,
@@ -844,15 +868,19 @@ body .side-row-wrap[data-landed='true'] .side-row {
   min-width: 118px;
   max-width: 200px;
   height: var(--tab-height);
-  padding: 0 4px 0 9px;
-  border: 1px solid transparent;
-  border-radius: 9px;
+  padding: 0 5px 0 10px;
+  border: 0;
+  border-radius: var(--radius-control);
   color: var(--text-muted);
   font-size: 12.5px;
+  /*
+   * The transform is the drag's: a tab slides out of the carried one's way on
+   * it, and the release glides the carried tab into the slot it opened.
+   */
   transition:
     background-color var(--dur-press) ease-out,
     color var(--dur-press) ease-out,
-    border-color var(--dur-press) ease-out;
+    transform var(--dur-press) var(--ease-out);
 }
 
 .tab:hover {
@@ -862,9 +890,9 @@ body .side-row-wrap[data-landed='true'] .side-row {
 
 .tab[data-active='true'] {
   background: var(--surface);
-  border-color: var(--border);
   color: var(--text);
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--shadow-control);
+  font-weight: var(--weight-medium);
 }
 
 .tab:focus-visible {
@@ -872,6 +900,22 @@ body .side-row-wrap[data-landed='true'] .side-row {
   outline-offset: 1px;
   /* Keeps the pill shape the global focus ring would flatten to 4px. */
   border-radius: var(--radius-control);
+}
+
+/*
+ * The carried tab rides above the tabs it is passing, wearing the raised surface
+ * the sidebar gives a row it is moving. Its offset is inline, from the drag:
+ * nothing in this file can predict where the hand is.
+ */
+.tab[data-dragging='true'] {
+  position: relative;
+  z-index: 3;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow:
+    0 10px 22px -16px var(--shadow-color),
+    var(--shadow-control);
+  cursor: grabbing;
 }
 
 /*
@@ -907,12 +951,11 @@ body .side-row-wrap[data-landed='true'] .side-row {
   min-width: 0;
   height: 22px;
   padding: 0 4px;
-  border: 1px solid var(--accent);
+  border: 0;
   border-radius: 6px;
   background: var(--surface);
   color: var(--text);
   font-size: 12px;
-  outline: none;
 }
 
 .tab-actions {
@@ -970,9 +1013,9 @@ body .side-row-wrap[data-landed='true'] .side-row {
   display: grid;
   place-items: center;
   flex: none;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-control);
   color: var(--text-muted);
   transition:
     background-color var(--dur-press) ease-out,
@@ -1078,7 +1121,7 @@ body .side-row-wrap[data-landed='true'] .side-row {
   align-items: center;
   width: 100%;
   /* Three short rows need no more than this. */
-  max-width: 216px;
+  max-width: 248px;
   text-align: center;
 }
 
@@ -1087,8 +1130,8 @@ body .side-row-wrap[data-landed='true'] .side-row {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 14px;
-  margin-bottom: 20px;
+  gap: 12px;
+  margin-bottom: 22px;
 }
 
 .welcome-mark {
@@ -1097,9 +1140,9 @@ body .side-row-wrap[data-landed='true'] .side-row {
 }
 
 .welcome-name {
-  font-size: 18px;
-  font-weight: 600;
-  letter-spacing: -0.015em;
+  font-size: 23px;
+  font-weight: var(--weight-heading);
+  letter-spacing: -0.04em;
   color: var(--text);
 }
 
@@ -1107,32 +1150,37 @@ body .side-row-wrap[data-landed='true'] .side-row {
   display: flex;
   flex-direction: column;
   width: 100%;
-  padding: 4px;
-  border: 1px solid var(--border);
+  padding: 8px;
+  border: 0;
   border-radius: var(--radius-surface);
   /*
-   * A white card, like the sidebar and every menu. It carries the row hover
-   * fill: --hover is tuned against --surface, and on a --canvas card the two
-   * are one step apart in the light scheme, so the row that is under the
-   * pointer disappears instead of reading as feedback.
+   * A soft shadow defines the card; light themes also use a subtle tint so it
+   * stays distinct from the surrounding panel. Hover carries the accent wash.
    */
-  background: var(--surface);
+  background: var(--elevated);
+  gap: 2px;
+  box-shadow: var(--shadow-card);
+}
+
+:root[data-scheme-mode='light'] .welcome-card {
+  background: var(--surface-subtle);
 }
 
 .welcome-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   width: 100%;
-  height: 44px;
-  padding: 0 10px;
+  height: 48px;
+  padding: 0 12px;
   border-radius: var(--radius-control);
   color: var(--text);
-  font-size: 13px;
+  font-size: 14.5px;
   text-align: left;
   transition:
     background-color var(--dur-press) ease-out,
     transform var(--dur-press) ease-out;
+  font-weight: var(--weight-medium);
 }
 
 /*
@@ -1141,7 +1189,7 @@ body .side-row-wrap[data-landed='true'] .side-row {
  */
 .welcome-row:hover,
 .welcome-row:focus-visible {
-  background: var(--hover);
+  background: var(--accent-wash);
 }
 
 .welcome-row:active {
@@ -1152,8 +1200,8 @@ body .side-row-wrap[data-landed='true'] .side-row {
   display: grid;
   place-items: center;
   flex: none;
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
   color: var(--text-muted);
   transition: color var(--dur-press) ease-out;
 }
@@ -1172,16 +1220,16 @@ body .side-row-wrap[data-landed='true'] .side-row {
 }
 
 .welcome-hint {
-  margin-top: 14px;
-  font-size: 11px;
+  margin-top: 16px;
+  font-size: var(--text-small);
   color: var(--text-faint);
 }
 
 .welcome-version {
   position: absolute;
-  right: 16px;
-  bottom: 14px;
+  right: 20px;
+  bottom: 16px;
   color: var(--text-faint);
-  font-size: 11px;
+  font-size: var(--text-small);
   pointer-events: none;
 }

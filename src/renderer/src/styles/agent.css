@@ -34,10 +34,10 @@
 .agent-scroll {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 14px;
   flex: 1 1 auto;
   min-height: 0;
-  padding: 12px 14px;
+  padding: 14px 18px;
   overflow-y: auto;
 }
 
@@ -85,12 +85,12 @@
   justify-content: space-between;
   gap: 8px;
   flex: none;
-  padding: 10px 14px 4px 16px;
+  padding: 16px 18px 6px;
 }
 
 .agent-list-title {
-  font-size: 13.5px;
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: var(--weight-semibold);
   letter-spacing: -0.005em;
   color: var(--text);
 }
@@ -106,8 +106,8 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  height: 26px;
-  padding: 0 6px;
+  height: 28px;
+  padding: 0 7px;
   border-radius: 8px;
   color: var(--text-muted);
   transition:
@@ -149,9 +149,9 @@
   flex-direction: column;
   gap: 2px;
   width: 248px;
-  padding: 4px;
+  padding: 6px;
   background: var(--elevated);
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: var(--radius-menu);
   box-shadow: var(--shadow-raised);
   transform-origin: top right;
@@ -169,7 +169,7 @@
   display: flex;
   align-items: flex-start;
   gap: 9px;
-  padding: 7px 8px;
+  padding: 8px 9px;
   border-radius: 8px;
   text-align: left;
   transition: background-color var(--dur-press) ease-out;
@@ -232,8 +232,8 @@
 .agent-tasks {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  margin: 0 -10px;
+  gap: 4px;
+  margin: 0;
   padding: 0;
   list-style: none;
 }
@@ -257,11 +257,11 @@
 .agent-task-open {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   flex: 1 1 auto;
   min-width: 0;
   /* The right padding is the time/trash column's lane. */
-  padding: 10px 46px 10px 12px;
+  padding: 12px 46px 12px 12px;
   border-radius: var(--radius-control);
   text-align: left;
   transition: transform var(--dur-press) var(--ease-out);
@@ -285,16 +285,17 @@
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--text);
-  font-size: 12.5px;
+  font-size: var(--text-body);
+  font-weight: var(--weight-medium);
 }
 
 /* The time and the trash share this lane and its right edge, one over the other:
    hovering must not slide the row, so the column is reserved instead of grown. */
 .agent-task-side {
   position: absolute;
-  top: 10px;
+  top: 12px;
   right: 12px;
-  bottom: 10px;
+  bottom: 12px;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -406,34 +407,37 @@
 .agent-empty {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 16px 2px;
+  gap: 6px;
+  padding: 18px 12px;
+  border: 0;
+  border-radius: var(--radius-menu);
+  background: var(--surface-subtle);
 }
 
 .agent-empty-title {
-  font-size: 12.5px;
-  color: var(--text-muted);
+  font-size: 13px;
+  color: var(--text);
+  font-weight: var(--weight-medium);
 }
 
 .agent-empty-hint {
-  font-size: 11.5px;
+  font-size: var(--text-small);
   color: var(--text-faint);
-  line-height: 1.55;
+  line-height: 1.6;
 }
 
 /* ------------------------------------------------------------ conversation */
 
 /*
- * One line: the way back, the name of what is open, then the state. No rule
- * separates it from the transcript: the header holds still while the body
- * scrolls, and the gap between them is the only boundary the sheet needs.
+ * One line: the way back, the name of what is open, then the state. The header
+ * stays above the transcript, separated by spacing alone.
  */
 .agent-conv-head {
   display: flex;
   align-items: center;
   gap: 8px;
   flex: none;
-  padding: 10px 12px 10px 10px;
+  padding: 12px 14px;
 }
 
 .agent-back svg {
@@ -447,8 +451,8 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-size: 12.5px;
-  font-weight: 500;
+  font-size: var(--text-body);
+  font-weight: var(--weight-semibold);
   color: var(--text);
 }
 
@@ -470,9 +474,9 @@
 .agent-msg {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  font-size: 12.5px;
-  line-height: 1.55;
+  gap: 4px;
+  font-size: var(--text-body);
+  line-height: 1.6;
   color: var(--text);
 }
 
@@ -500,8 +504,8 @@
 
 /* The bubble is the words only: the name above already said whose they are. */
 .agent-msg-bubble {
-  padding: 6px 9px;
-  border-radius: var(--radius-control);
+  padding: 8px 12px;
+  border-radius: var(--radius-menu);
   background: var(--accent-wash);
 }
 
@@ -697,9 +701,9 @@
 .agent-markdown pre {
   margin: 0 0 8px;
   padding: 8px;
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: var(--radius-chip);
-  background: var(--surface);
+  background: var(--surface-subtle);
   overflow-x: auto;
 }
 
@@ -713,7 +717,6 @@
 .agent-markdown blockquote {
   margin: 0 0 8px;
   padding-left: 9px;
-  border-left: 2px solid var(--border-strong);
   color: var(--text-muted);
 }
 
@@ -725,7 +728,7 @@
 
 .agent-markdown hr {
   height: 1px;
-  margin: 10px 0;
+  margin: 12px var(--divider-inset);
   border: 0;
   background: var(--border);
 }
@@ -754,13 +757,13 @@
 .agent-markdown th,
 .agent-markdown td {
   padding: 4px 7px;
-  border: 1px solid var(--border);
+  border: 0;
   text-align: left;
   vertical-align: top;
 }
 
 .agent-markdown th {
-  background: var(--surface);
+  background: var(--surface-subtle);
   font-weight: 600;
 }
 
@@ -806,7 +809,7 @@
 }
 
 .agent-thought {
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: var(--radius-control);
   background: var(--canvas);
 }
@@ -828,7 +831,7 @@
 
 .agent-call {
   /*
-   * One hairline, no status stripe. A coloured left edge turned a transcript of
+   * A quiet filled surface. A coloured left edge turned a transcript of
    * ten calls into ten bars of green, amber and red: the colour was louder than
    * the content and said nothing the corner glyph does not say better.
    */
@@ -836,9 +839,14 @@
   flex-direction: column;
   gap: 6px;
   padding: 8px;
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: var(--radius-control);
   background: var(--canvas);
+}
+
+/* Match the other inset surfaces in light themes; commands stay a lighter layer. */
+:root[data-scheme-mode='light'] :is(.agent-thought, .agent-call) {
+  background: var(--surface-subtle);
 }
 
 .agent-call-head {
@@ -1078,7 +1086,7 @@
   width: 28px;
   height: 28px;
   padding: 0;
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: 999px;
   background: var(--surface);
   color: var(--text-muted);
@@ -1112,7 +1120,6 @@
 @media (hover: hover) and (pointer: fine) {
   .agent-jump[data-visible='true']:hover {
     color: var(--text);
-    border-color: var(--border-strong);
   }
 }
 
@@ -1190,13 +1197,10 @@
   gap: 8px;
   padding: 10px;
   /*
-   * One hairline, the same as a row in the transcript. The coloured left edge
-   * this card used to carry said "write" or "destructive" twice - the tag beside
-   * the title already says it, in colour - and it made the card look like a
-   * different component from the rows around it. The raised shadow is what keeps
-   * it reading as a panel that is waiting for an answer.
+   * The tag beside the title carries the risk. A soft shadow separates this
+   * pending decision from the transcript without an enclosing border.
    */
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: var(--radius-control);
   background: var(--canvas);
   box-shadow: var(--shadow-raised);
@@ -1287,31 +1291,27 @@
 
 /*
  * Deny is the reachable answer while the risk is low: it carries the accent of
- * danger and allow stays a plain outline. From `write` on, the two swap, so the
+ * danger and allow stays neutral. From `write` on, the two swap, so the
  * button that actually runs something is never the quieter one.
  */
 .agent-approval-actions .agent-deny {
-  border-color: var(--danger);
   color: var(--danger);
 }
 
 .agent-approval[data-risk='write'] .agent-deny,
 .agent-approval[data-risk='destructive'] .agent-deny {
-  border-color: var(--border);
   color: var(--text-muted);
 }
 
 .agent-approval[data-risk='write'] .agent-allow,
 .agent-approval[data-risk='destructive'] .agent-allow {
   background: var(--accent);
-  border-color: var(--accent);
   color: var(--accent-text);
 }
 
 .agent-approval[data-risk='write'] .agent-allow:hover,
 .agent-approval[data-risk='destructive'] .agent-allow:hover {
   background: var(--accent);
-  border-color: var(--accent);
   filter: brightness(1.08);
 }
 
@@ -1328,33 +1328,33 @@
 }
 
 /*
- * The card: everything a single turn needs, in one bordered surface.
+ * The card: everything a single turn needs, in one softly tinted surface.
  *
  * Top left names the terminal the turn is for, top right hands over files,
  * bottom left is the permission mode, bottom right is the one round button that
  * sends. Reading order runs the way the turn does.
  */
 /* No rule above the card: the transcript ends, the composer begins, and the
-   card's own border is the only line the eye needs. */
+   card's own fill gives it enough separation. */
 .agent-composer {
   flex: none;
-  padding: 10px 12px 12px;
+  padding: 10px 14px 14px;
 }
 
 .agent-compose {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  border: 1px solid var(--border);
+  gap: 7px;
+  padding: 9px;
+  border: 0;
   border-radius: var(--radius-menu);
-  background: var(--canvas);
-  transition: border-color var(--dur-press) ease-out;
+  background: var(--surface-subtle);
+  transition: box-shadow var(--dur-press) ease-out;
 }
 
 /* The ring belongs to the card, not to the textarea inside it. */
 .agent-compose:focus-within {
-  border-color: var(--border-strong);
+  box-shadow: var(--focus-ring);
 }
 
 .agent-compose-head {
@@ -1463,7 +1463,7 @@
   padding: 4px;
   overflow-y: auto;
   background: var(--elevated);
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: var(--radius-menu);
   box-shadow: var(--shadow-raised);
   transform-origin: bottom left;
@@ -1573,7 +1573,7 @@
   max-width: 100%;
   height: 22px;
   padding: 0 3px 0 6px;
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: var(--radius-chip);
   background: var(--surface);
   color: var(--text-muted);
@@ -1612,7 +1612,7 @@
   min-height: 42px;
   max-height: 132px;
   padding: 0 2px;
-  border: none;
+  border: 0;
   background: none;
   color: var(--text);
   font-size: 12.5px;
@@ -1716,7 +1716,8 @@
   min-height: 0;
   align-items: center;
   justify-content: center;
-  padding: 24px 20px;
+  padding: 24px 22px;
+  overflow-y: auto;
 }
 
 .agent-setup {
@@ -1724,34 +1725,53 @@
   flex-direction: column;
   align-items: center;
   gap: 10px;
-  max-width: 236px;
+  max-width: 264px;
   text-align: center;
+  margin: auto;
 }
 
 .agent-setup-icon {
   display: grid;
   place-items: center;
-  width: 76px;
-  height: 76px;
-  margin-bottom: 2px;
+  width: 86px;
+  height: 86px;
+  margin-bottom: 8px;
   border-radius: 50%;
   background: var(--accent-wash);
   color: var(--accent);
 }
 
+.agent-setup-icon > svg {
+  width: 28px;
+  height: 28px;
+}
+
 .agent-setup-title {
-  font-size: 14.5px;
-  font-weight: 580;
+  font-size: 17px;
+  font-weight: var(--weight-semibold);
   line-height: 1.35;
   color: var(--text);
+  letter-spacing: -0.025em;
 }
 
 .agent-setup-hint {
   color: var(--text-faint);
-  font-size: 11.5px;
-  line-height: 1.6;
+  font-size: var(--text-body);
+  line-height: 1.7;
 }
 
-.agent-setup-save {
-  margin-top: 4px;
+.button.agent-setup-save {
+  margin-top: 8px;
+  height: 35px;
+  padding: 0 18px;
+  font-size: 13.25px;
+}
+
+.button.agent-setup-save > svg {
+  width: 16px;
+  height: 16px;
+}
+
+.agent-markdown tbody tr:nth-child(even) {
+  background: var(--surface-subtle);
 }

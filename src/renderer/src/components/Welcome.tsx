@@ -22,7 +22,7 @@ export function Welcome({ version, onNewTerminal, onOpenConnections, onOpenSetti
       <div className="welcome-inner">
         <div className="welcome-head">
           <span className="welcome-mark" aria-hidden="true">
-            <BrandMark size={26} />
+            <BrandMark size={30} />
           </span>
           <h1 className="welcome-name">{t('app.name')}</h1>
         </div>
@@ -35,7 +35,7 @@ export function Welcome({ version, onNewTerminal, onOpenConnections, onOpenSetti
             onClick={onNewTerminal}
           >
             <span className="welcome-row-icon">
-              <IconTerminal size={16} />
+              <IconTerminal size={18} />
             </span>
             <span className="welcome-row-label">{t('welcome.newTerminal')}</span>
           </button>
@@ -46,7 +46,7 @@ export function Welcome({ version, onNewTerminal, onOpenConnections, onOpenSetti
             onClick={onOpenConnections}
           >
             <span className="welcome-row-icon">
-              <IconServer size={16} />
+              <IconServer size={18} />
             </span>
             <span className="welcome-row-label">{t('welcome.connections')}</span>
           </button>
@@ -57,7 +57,7 @@ export function Welcome({ version, onNewTerminal, onOpenConnections, onOpenSetti
             onClick={onOpenSettings}
           >
             <span className="welcome-row-icon">
-              <IconSliders size={16} />
+              <IconSliders size={18} />
             </span>
             <span className="welcome-row-label">{t('welcome.settings')}</span>
           </button>

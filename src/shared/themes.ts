@@ -68,7 +68,7 @@ const darkUi: UiTokens = {
   borderStrong: '#333a4a',
   text: '#e7eaf0',
   textMuted: '#98a1b0',
-  textFaint: '#6a7382',
+  textFaint: '#8993a5',
   accent: '#7aa2f7',
   accentText: '#0b1220',
   danger: '#f7768e',
@@ -82,21 +82,21 @@ const darkUi: UiTokens = {
  * accent, and a dark terminal card that anchors the session.
  */
 const lightUi: UiTokens = {
-  canvas: '#eef2fa',
+  canvas: '#f3f6fb',
   surface: '#ffffff',
   elevated: '#ffffff',
-  hover: '#f0f4fc',
-  border: '#e7ecf7',
-  borderStrong: '#d5deee',
-  text: '#1d2433',
-  textMuted: '#5a6478',
-  textFaint: '#98a2b5',
-  accent: '#2f6feb',
+  hover: '#f0f4fa',
+  border: '#e6ebf2',
+  borderStrong: '#cdd6e3',
+  text: '#182236',
+  textMuted: '#566278',
+  textFaint: '#6b7689',
+  accent: '#2468ee',
   accentText: '#ffffff',
   danger: '#dc3d43',
   warning: '#a4640b',
   success: '#1a9b62',
-  accentWash: 'rgba(47, 111, 235, 0.1)',
+  accentWash: 'rgba(36, 104, 238, 0.09)',
 };
 
 export const COLOR_SCHEMES: ColorScheme[] = [

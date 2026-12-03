@@ -15,7 +15,7 @@
   width: var(--sheet-width);
   min-height: 0;
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-card);
   overflow: hidden;
@@ -35,8 +35,8 @@
  * The sheet's tab row lives in the window's top row, not inside the card.
  *
  * It is built from the same parts as a terminal tab: a transparent pill on the
- * canvas, the active one lifted onto a surface with a hairline border and the
- * card shadow, at exactly --tab-height so both rows of chrome share a baseline.
+ * canvas, the active one lifted onto a surface with a soft shadow,
+ * at exactly --tab-height so both rows of chrome share a baseline.
  * A container box around the two tabs would have made them read as a segmented
  * control inside the panel instead of a peer of the tabs beside them.
  *
@@ -56,7 +56,7 @@
   bottom: 0;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   -webkit-app-region: no-drag;
   /* Arrives with the sheet it belongs to, from the same edge and on the same
      curve. Tab switching itself does not animate. */
@@ -94,13 +94,11 @@
   flex: none;
   width: var(--tab-height);
   height: var(--tab-height);
-  /* Transparent border, so the active tab does not shift its icon by a pixel. */
-  border: 1px solid transparent;
+  border: 0;
   border-radius: var(--radius-control);
   color: var(--text-muted);
   transition:
     background-color var(--dur-press) ease-out,
-    border-color var(--dur-press) ease-out,
     color var(--dur-press) ease-out;
 }
 
@@ -109,11 +107,15 @@
   color: var(--text);
 }
 
+.side-tab > svg {
+  width: 17px;
+  height: 17px;
+}
+
 .side-tab[data-active='true'] {
   background: var(--surface);
-  border-color: var(--border);
-  color: var(--text);
-  box-shadow: var(--shadow-card);
+  color: var(--accent);
+  box-shadow: var(--shadow-control);
 }
 
 /* The global focus ring squares every element off to a 4px radius; a pill keeps
@@ -125,20 +127,21 @@
 .info-body {
   flex: 1 1 auto;
   min-height: 0;
-  padding: 12px 14px 16px;
+  padding: 16px 18px 18px;
   overflow-y: auto;
 }
 .info-group + .info-group {
-  margin-top: 16px;
+  margin-top: 20px;
+  padding-top: 16px;
 }
 
 .info-group-title {
-  margin-bottom: 6px;
-  font-size: 10.5px;
-  font-weight: 500;
-  letter-spacing: 0.08em;
+  margin-bottom: 8px;
+  font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.025em;
   text-transform: uppercase;
-  color: var(--text-faint);
+  color: var(--text);
 }
 
 .info-list {
@@ -157,18 +160,18 @@
   grid-template-columns: max-content minmax(0, 1fr);
   gap: 12px;
   align-items: baseline;
-  padding: 3px 0;
+  padding: 4px 0;
 }
 
 .info-key {
-  font-size: 11px;
+  font-size: var(--text-small);
   color: var(--text-muted);
   white-space: nowrap;
 }
 
 .info-value {
   min-width: 0;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--text);
   /*
    * One line, right-aligned like every other row. A value breaks only when it
@@ -207,7 +210,7 @@
  * The sheet with nothing to report. Same construction as the assistant's setup
  * state - a circle, a title, one line of why, one action - because they are the
  * same moment: a dock with no subject yet. The numbers are deliberately
- * identical (76px circle, 14.5px title, 11.5px hint) so the two empty states
+ * identical (86px circle, 17px title, 12.75px hint) so the two empty states
  * read as one family rather than two different apologies.
  */
 .info-empty-wrap {
@@ -216,7 +219,8 @@
   min-height: 0;
   align-items: center;
   justify-content: center;
-  padding: 24px 20px;
+  padding: 24px 22px;
+  overflow-y: auto;
 }
 
 .info-empty-card {
@@ -224,45 +228,88 @@
   flex-direction: column;
   align-items: center;
   gap: 10px;
-  max-width: 236px;
+  max-width: 264px;
   text-align: center;
+  margin: auto;
 }
 
 .info-empty-icon {
   display: grid;
   place-items: center;
-  width: 76px;
-  height: 76px;
-  margin-bottom: 2px;
+  width: 86px;
+  height: 86px;
+  margin-bottom: 8px;
   border-radius: 50%;
   background: var(--accent-wash);
   color: var(--accent);
 }
 
+.info-empty-icon > svg {
+  width: 28px;
+  height: 28px;
+}
+
 .info-empty-title {
-  font-size: 14.5px;
-  font-weight: 580;
+  font-size: 17px;
+  font-weight: var(--weight-semibold);
   line-height: 1.35;
   color: var(--text);
+  letter-spacing: -0.025em;
 }
 
 .info-empty-hint {
   color: var(--text-faint);
-  font-size: 11.5px;
-  line-height: 1.6;
+  font-size: var(--text-body);
+  line-height: 1.7;
 }
 
-.info-empty-action {
-  margin-top: 4px;
+.button.info-empty-action {
+  margin-top: 8px;
+  height: 35px;
+  padding: 0 18px;
+  font-size: 13.25px;
 }
 
-/* The info dock: the same toolbar strip as the SFTP footer, one geometry. No
-   rule above it - the gap the body already keeps is the separation. */
-.info-footer {
+.button.info-empty-action > svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* Compact, unframed actions; hover changes only the icon colour. */
+.panel-toolbar {
   display: flex;
-  gap: 2px;
+  align-items: center;
+  gap: 4px;
   flex: none;
-  padding: 12px 10px 10px;
+  padding: 8px 12px 10px;
+}
+
+.icon-button.panel-action {
+  width: 28px;
+  height: 28px;
+  background: transparent;
+  color: var(--text-muted);
+  transition:
+    color var(--dur-press) ease-out,
+    transform var(--dur-press) var(--ease-out);
+}
+
+.icon-button.panel-action:hover:not(:disabled) {
+  background: transparent;
+  color: var(--accent);
+}
+
+.icon-button.panel-action:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.icon-button.panel-action:disabled {
+  opacity: 0.5;
+}
+
+.panel-action .loading-spinner {
+  width: 14px;
+  height: 14px;
 }
 
 /* ------------------------------------------------------------- location chain */
@@ -306,22 +353,21 @@
   top: 5px;
   width: 9px;
   height: 9px;
-  border: 1.5px solid var(--border-strong);
+  border: 0;
   border-radius: 50%;
-  background: var(--surface);
+  background: var(--border-strong);
 }
 
 /* The filled dot marks the hop the user is on: the end of the chain. */
 .chain-hop[data-current='true'] .chain-node {
-  border-color: var(--accent);
   background: var(--accent);
 }
 
 .chain-body {
-  padding: 8px;
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  background: var(--canvas);
+  padding: 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
 }
 
 .chain-head {
@@ -332,9 +378,10 @@
 }
 
 .chain-label {
-  font-size: 11.5px;
+  font-size: 12.25px;
   color: var(--text);
   overflow-wrap: anywhere;
+  font-weight: var(--weight-medium);
 }
 
 .chain-badge {
@@ -414,17 +461,17 @@
 .info-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 5px;
   flex: none;
-  padding: 10px 14px 0;
+  padding: 12px 18px 0;
 }
 
 .info-chip {
-  height: 22px;
-  padding: 0 8px;
+  height: 26px;
+  padding: 0 9px;
   border-radius: var(--radius-chip);
   color: var(--text-faint);
-  font-size: 11px;
+  font-size: var(--text-small);
   transition:
     background-color var(--dur-press) ease-out,
     color var(--dur-press) ease-out,
@@ -443,4 +490,5 @@
 .info-chip[data-active='true'] {
   background: var(--accent-wash);
   color: var(--accent);
+  font-weight: var(--weight-medium);
 }

@@ -1,8 +1,8 @@
 /*
  * The file sheet: the third thing the right dock can show.
  *
- * It is built from the same parts as the rest of the app - one hairline border,
- * 30px controls, 7px chips, 12.5px rows - because it is a peer of the session
+ * It is built from the same parts as the rest of the app - borderless controls,
+ * tinted fields, quiet chips and compact rows - because it is a peer of the session
  * sheet, not a second application inside it. The only new geometry is the path
  * bar: a breadcrumb that scrolls sideways instead of wrapping, so a deep path
  * never turns the header into three lines of text.
@@ -11,9 +11,9 @@
 .sftp-head {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   flex: none;
-  padding: 10px 12px 6px;
+  padding: 16px 14px 10px;
 }
 
 /* Where these files live. One line, so the sheet always answers "which machine
@@ -21,9 +21,9 @@
 .sftp-host {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
-  height: 14px;
+  height: 16px;
   color: var(--text-muted);
 }
 
@@ -40,7 +40,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-small);
   color: var(--text-muted);
 }
 
@@ -48,8 +48,8 @@
    only exists when the login chain moved away from the host the files are on. */
 .sftp-host-badge {
   flex: none;
-  padding: 0 4px;
-  border-radius: 4px;
+  padding: 1px 6px;
+  border-radius: 5px;
   background: var(--hover);
   color: var(--text-faint);
   font-size: 10px;
@@ -64,9 +64,9 @@
   gap: 2px;
   height: var(--field-height);
   padding: 0 2px;
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: var(--radius-control);
-  background: var(--canvas);
+  background: var(--surface-subtle);
 }
 
 .sftp-crumbs {
@@ -137,10 +137,10 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   flex: 1 1 auto;
   min-height: 0;
-  padding: 2px 6px 12px;
+  padding: 2px 8px 14px;
   overflow-y: auto;
   outline: none;
 }
@@ -154,13 +154,13 @@
 .sftp-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   flex: none;
-  height: 28px;
-  padding: 0 8px;
+  height: 32px;
+  padding: 0 9px;
   border-radius: var(--radius-chip);
   color: var(--text);
-  font-size: 12.5px;
+  font-size: var(--text-body);
   transition:
     background-color var(--dur-press) ease-out,
     color var(--dur-press) ease-out;
@@ -212,20 +212,19 @@
   min-width: 0;
   height: 22px;
   padding: 0 6px;
-  border: 1px solid var(--accent);
+  border: 0;
   border-radius: var(--radius-chip);
   background: var(--surface);
   color: var(--text);
   font-size: 12.5px;
-  outline: none;
 }
 
 .sftp-empty {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  padding: 28px 16px;
+  gap: 6px;
+  padding: 32px 18px;
   color: var(--text-faint);
   text-align: center;
 }
@@ -240,7 +239,7 @@
 .sftp-empty-hint {
   max-width: 220px;
   color: var(--text-faint);
-  font-size: 11.5px;
+  font-size: var(--text-small);
   line-height: 1.6;
 }
 
@@ -251,7 +250,7 @@
   gap: 8px;
   margin: 8px 2px;
   padding: 10px;
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: var(--radius-control);
   background: var(--canvas);
   color: var(--danger);
@@ -262,8 +261,7 @@
 
 /* ------------------------------------------------------------------- drops */
 
-/* A dashed frame over the list rather than a modal: the target is the folder
-   already on screen, and nothing else has to be chosen. */
+/* A tinted drop target over the folder already on screen. */
 .sftp-drop {
   position: sticky;
   bottom: 0;
@@ -272,7 +270,7 @@
   justify-content: center;
   gap: 6px;
   padding: 10px;
-  border: 1px dashed var(--accent);
+  border: 0;
   border-radius: var(--radius-control);
   background: var(--accent-wash);
   color: var(--accent);
@@ -365,20 +363,16 @@
 
 /* ------------------------------------------------------------------ footer */
 
-/* The toolbar closes the dock without a rule above it: the list keeps its own
-   bottom gap, and the sheet stays one surface. */
-.sftp-foot {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  flex: none;
-  padding: 12px 10px 10px;
-}
-
+/* Toolbar geometry and actions are shared with session info in panel.css. */
 .sftp-foot-status {
+  flex: 1 1 0;
+  min-width: 0;
   margin-left: auto;
   color: var(--text-faint);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }

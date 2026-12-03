@@ -899,21 +899,21 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
         </div>
       ) : null}
 
-      <footer className="sftp-foot">
+      <footer className="sftp-foot panel-toolbar">
         <button
           type="button"
-          className="icon-button"
+          className="icon-button panel-action"
           aria-label={t('sftp.refresh')}
           data-tip={t('sftp.refresh')}
           disabled={working}
           aria-busy={working}
           onClick={() => reloadRef.current()}
         >
-          {working ? <Spinner /> : <IconRefresh size={14} />}
+          {working ? <Spinner /> : <IconRefresh size={16} />}
         </button>
         <button
           type="button"
-          className="icon-button"
+          className="icon-button panel-action"
           aria-label={t('sftp.newFolder')}
           data-tip={t('sftp.newFolder')}
           disabled={!listing || working}
@@ -922,28 +922,28 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
             setEditor({ kind: 'folder' });
           }}
         >
-          <IconFolderPlus size={14} />
+          <IconFolderPlus size={16} />
         </button>
         <button
           type="button"
-          className="icon-button"
+          className="icon-button panel-action"
           aria-label={t('sftp.upload')}
           data-tip={t('sftp.uploadHint')}
           disabled={!listing || working}
           aria-busy={staging}
           onClick={() => void pickAndUpload()}
         >
-          {staging ? <Spinner /> : <IconUpload size={14} />}
+          {staging ? <Spinner /> : <IconUpload size={16} />}
         </button>
         <button
           type="button"
-          className="icon-button"
+          className="icon-button panel-action"
           aria-label={t('sftp.download')}
           data-tip={t('sftp.download')}
           disabled={selection.length === 0 || working}
           onClick={() => void download(selection)}
         >
-          <IconDownload size={14} />
+          <IconDownload size={16} />
         </button>
         <span className="sftp-foot-status">
           {working ? <LoadingStatus label={t(loading && listing ? 'common.refreshing' : 'common.loading')} /> : selection.length > 0

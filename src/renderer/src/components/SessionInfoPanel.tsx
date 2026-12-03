@@ -287,26 +287,26 @@ export function SessionInfoPanel({
 
       {/* Two icon buttons: the footer is a toolbar, and the tooltip carries the
           word each one used to spell out. */}
-      <footer className="info-footer">
+      <footer className="info-footer panel-toolbar">
         <button
           type="button"
-          className="icon-button"
+          className="icon-button panel-action"
           aria-label={t('sessionInfo.refresh')}
           data-tip={t('sessionInfo.refresh')}
           onClick={() => void refresh(session.id)}
           disabled={refreshing || session.status === 'connecting'}
           aria-busy={probing ? 'true' : undefined}
         >
-          {probing ? <Spinner /> : <IconRefresh size={14} />}
+          {probing ? <Spinner /> : <IconRefresh size={16} />}
         </button>
         <button
           type="button"
-          className="icon-button"
+          className="icon-button panel-action"
           aria-label={t('sessionInfo.copyJson')}
           data-tip={t('sessionInfo.copyJson')}
           onClick={() => onCopyJson(session)}
         >
-          <IconCopy size={14} />
+          <IconCopy size={16} />
         </button>
       </footer>
     </>

@@ -19,7 +19,7 @@
  * the extra bottom padding settings uses to breathe before the edge.
  */
 .connections-content {
-  padding: 16px 20px;
+  padding: 20px 22px;
 }
 
 /*
@@ -30,9 +30,10 @@
   display: flex;
   flex-direction: column;
   /* Groups are the outline of the page, so their gap is larger than a field gap. */
-  gap: 26px;
+  gap: 20px;
   width: 100%;
-  max-width: 600px;
+  max-width: 640px;
+  margin: 0 auto;
 }
 
 /* ------------------------------------------------------------------ groups */
@@ -40,14 +41,18 @@
 .conn-group {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   container-type: inline-size;
+  padding: 16px;
+  border: 0;
+  border-radius: var(--radius-surface);
+  background: var(--surface);
 }
 
 .conn-group > .field,
 .conn-group > .field-grid {
   width: 100%;
-  max-width: 320px;
+  max-width: 360px;
 }
 
 /*
@@ -63,14 +68,14 @@
   gap: 8px;
   margin: 0;
   color: var(--text);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   line-height: 1.4;
 }
 
 .conn-group-mark {
   width: 3px;
-  height: 12px;
+  height: 13px;
   flex: none;
   border-radius: 2px;
   background: var(--accent);
@@ -79,8 +84,8 @@
 .conn-group-hint {
   margin: 0;
   color: var(--text-faint);
-  font-size: 11px;
-  line-height: 1.5;
+  font-size: var(--text-small);
+  line-height: 1.6;
 }
 
 /* --------------------------------------------------------- port forwarding */
@@ -160,19 +165,17 @@
   flex: none;
   width: var(--field-height);
   height: var(--field-height);
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: var(--radius-control);
   background: var(--surface);
   color: var(--text-muted);
   transition:
     background-color var(--dur-press) ease-out,
-    border-color var(--dur-press) ease-out,
     color var(--dur-press) ease-out,
     transform var(--dur-press) ease-out;
 }
 
 .forward-confirm:hover:not(:disabled) {
-  border-color: var(--accent);
   background: var(--accent-wash);
   color: var(--accent);
 }
@@ -204,9 +207,9 @@
   align-items: center;
   gap: 6px;
   min-height: var(--field-height);
-  padding: 0 4px 0 10px;
+  padding: 2px 5px 2px 11px;
   border-radius: calc(var(--radius-field) + 1px);
-  background: var(--canvas);
+  background: var(--surface-subtle);
   color: var(--text);
   font-size: 12px;
 
@@ -221,6 +224,7 @@
     opacity: 0;
     transform: translateY(-4px);
   }
+  border: 0;
 }
 
 .forward-record-flag {
@@ -289,8 +293,8 @@
 .secret-note {
   margin-top: -6px;
   color: var(--text-faint);
-  font-size: 11px;
-  line-height: 1.5;
+  font-size: var(--text-small);
+  line-height: 1.6;
 }
 
 /*
@@ -304,17 +308,7 @@
   align-items: center;
   gap: 8px;
   flex: none;
-  padding: 12px 20px;
-}
-
-.connections-foot::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  right: 20px;
-  left: 20px;
-  height: 1px;
-  background: var(--border);
+  padding: 14px 22px;
 }
 
 .connections-actions {
@@ -335,7 +329,6 @@
 
 .connections-test[data-ok='true'],
 .connections-test[data-ok='true']:hover:not(:disabled) {
-  border-color: var(--success);
   color: var(--success);
 }
 
@@ -360,6 +353,5 @@
 
 .button-danger:hover:not(:disabled) {
   background: var(--danger);
-  border-color: var(--danger);
   color: var(--canvas);
 }

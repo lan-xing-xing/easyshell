@@ -7,24 +7,26 @@
 .button {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   height: var(--field-height);
   /* A pill needs a little more room at the ends than a rounded rectangle. */
   padding: 0 14px;
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: 999px;
-  background: var(--surface);
+  background: var(--surface-subtle);
   color: var(--text);
-  font-size: 12.5px;
+  font-size: var(--text-body);
   transition:
     background-color var(--dur-press) ease-out,
-    border-color var(--dur-press) ease-out,
     transform var(--dur-press) ease-out;
+  font-weight: var(--weight-medium);
+  justify-content: center;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .button:hover:not(:disabled) {
   background: var(--hover);
-  border-color: var(--border-strong);
 }
 
 .button:active:not(:disabled) {
@@ -33,23 +35,22 @@
 
 .button-primary {
   background: var(--accent);
-  border-color: var(--accent);
   color: var(--accent-text);
+  box-shadow: 0 3px 8px -3px color-mix(in srgb, var(--accent) 48%, transparent);
 }
 
 .button-primary:hover:not(:disabled) {
-  background: var(--accent);
-  border-color: var(--accent);
-  filter: brightness(1.08);
+  background: color-mix(in srgb, var(--accent) 92%, var(--text));
+  filter: none;
 }
 
 .icon-button {
   display: grid;
   place-items: center;
   flex: none;
-  width: 24px;
-  height: 24px;
-  border: 1px solid transparent;
+  width: 26px;
+  height: 26px;
+  border: 0;
   border-radius: var(--radius-control);
   color: var(--text-muted);
   transition:
@@ -76,7 +77,7 @@
 .field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
 }
 
@@ -85,12 +86,13 @@
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  min-height: 32px;
+  min-height: 34px;
 }
 
 .field-label {
   color: var(--text-muted);
   font-size: 12px;
+  font-weight: var(--weight-medium);
 }
 
 .field[data-inline='true'] .field-label {
@@ -112,7 +114,8 @@
 
 .field-hint {
   color: var(--text-faint);
-  font-size: 11px;
+  font-size: var(--text-small);
+  line-height: 1.6;
 }
 
 .field-error {
@@ -127,38 +130,38 @@
 }
 
 /*
- * The plain field: canvas fill, no hairline at rest. The 1px border stays in the
- * box model as transparent, so hover and focus only recolour it - the field
- * never grows or shifts by a pixel when it becomes the one being typed into.
+ * A quiet tinted field. Focus adds a temporary ring without changing its size.
  */
 .input {
   width: 100%;
   height: var(--field-height);
-  padding: 0 8px;
-  border: 1px solid transparent;
-  /* One step above the bare field radius: a filled box reads softer than a line. */
-  border-radius: calc(var(--radius-field) + 1px);
-  background: var(--canvas);
+  padding: 0 10px;
+  border: 0;
+  /* Inputs and dropdowns share a quieter corner than action buttons. */
+  border-radius: var(--radius-field);
+  background: var(--surface-subtle);
   color: var(--text);
-  font-size: 12px;
+  font-size: 12.5px;
   transition:
-    border-color var(--dur-press) ease-out,
+
     background-color var(--dur-press) ease-out;
 }
 
 .input:hover:not(:disabled) {
-  border-color: var(--border-strong);
+  background: var(--hover);
 }
 
-/* Accent drawn on the field's own 1px, not as a ring around it. */
+/* An accent outline and soft ring identify focus without shifting the layout. */
 .input:focus-visible {
-  border-color: var(--accent);
   outline: 1px solid var(--accent);
   outline-offset: -1px;
+  background: var(--surface);
+  box-shadow: var(--focus-ring);
 }
 
 .input[data-invalid='true'] {
-  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+  outline-color: var(--danger);
 }
 
 /*
@@ -202,10 +205,8 @@
 }
 
 /*
- * Dropdown trigger. Same skin as `.input` - canvas fill, no hairline at rest,
- * same height - so a column of fields reads as one set of controls; opening it
- * recolours the transparent 1px edge to the accent. The arrow is ours, which is
- * the entire reason this is not a `<select>`.
+ * Dropdown triggers share the input's tint and height. Opening one uses an
+ * accent wash; keyboard focus adds the same temporary ring as a text field.
  */
 .select {
   display: inline-flex;
@@ -214,32 +215,33 @@
   height: var(--field-height);
   min-width: 148px;
   max-width: 260px;
-  padding: 0 8px 0 10px;
-  border: 1px solid transparent;
+  padding: 0 9px 0 11px;
+  border: 0;
   border-radius: var(--radius-field);
-  background: var(--canvas);
+  background: var(--surface-subtle);
   color: var(--text);
-  font-size: 12px;
+  font-size: 12.5px;
   text-align: left;
   transition:
-    border-color var(--dur-press) ease-out,
+
     background-color var(--dur-press) ease-out;
 }
 
 .select:hover:not(:disabled) {
-  border-color: var(--border-strong);
+  background: var(--hover);
 }
 
 .select:focus-visible {
-  border-color: var(--accent);
   outline: 1px solid var(--accent);
   outline-offset: -1px;
+  box-shadow: var(--focus-ring);
 }
 
 /* Open, the trigger takes the accent and the arrow turns over: the state is on
    the control that owns it, not only on the list hanging below. */
 .select[data-open='true'] {
-  border-color: var(--accent);
+  background: var(--accent-wash);
+  color: var(--accent);
 }
 
 .select:disabled {
@@ -271,7 +273,7 @@
 .select-menu {
   z-index: 75;
   min-width: 0;
-  padding: 4px;
+  padding: 6px;
 }
 
 .select-list {
@@ -284,11 +286,11 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 30px;
-  padding: 0 8px;
+  height: 32px;
+  padding: 0 9px;
   border-radius: 8px;
   color: var(--text);
-  font-size: 12.5px;
+  font-size: var(--text-body);
   text-align: left;
   transition: background-color var(--dur-press) ease-out;
 }
@@ -326,8 +328,8 @@
   position: relative;
   display: inline-flex;
   flex: none;
-  width: 32px;
-  height: 18px;
+  width: 34px;
+  height: 20px;
 }
 
 .switch-input {
@@ -351,11 +353,12 @@
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
-  background: var(--canvas);
+  background: var(--surface);
   transition: transform var(--dur-press) var(--ease-out);
+  box-shadow: 0 1px 3px var(--shadow-color);
 }
 
 .switch-input:checked + .switch-track {
@@ -375,16 +378,16 @@
   display: inline-flex;
   /*
    * Hugs its options. `.field-control` is a column flex, whose default stretch
-   * was pulling the box out to the full form width; the border should close
-   * around the choices, not around empty space.
+   * was pulling the box out to the full form width; the fill should hug the
+   * choices instead of spreading across unused space.
    */
   align-self: flex-start;
   gap: 2px;
   padding: 2px;
-  border: 1px solid var(--border);
+  border: 0;
   /* The field radius: the box reads as one of the inputs beside it. */
   border-radius: var(--radius-field);
-  background: var(--surface);
+  background: var(--surface-subtle);
 }
 
 .segmented-option {
@@ -401,9 +404,9 @@
 }
 
 .segmented-option span {
-  padding: 3px 10px;
-  /* Inside a 4.5px corner the chip keeps a smaller radius of its own. */
-  border-radius: 3px;
+  padding: 4px 11px;
+  /* The inner chip follows the outer corner with room for its inset. */
+  border-radius: 5px;
   color: var(--text-muted);
   font-size: 12px;
   transition:
@@ -413,8 +416,9 @@
 
 .segmented-option[data-selected='true'] span {
   background: var(--elevated);
-  color: var(--text);
+  color: var(--accent);
   box-shadow: 0 1px 2px var(--shadow-color);
+  font-weight: var(--weight-medium);
 }
 
 .segmented-option input:focus-visible + span {
@@ -437,30 +441,29 @@
   min-width: var(--work-column-min-width);
   min-height: 0;
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-card);
   overflow: hidden;
+  container-type: inline-size;
 }
 
-/*
- * No rule under the title. The sidebar's brand row does not have one either, and
- * the page is one surface: a line there only drew a box inside the card.
- */
+/* The title and close action stay above the independently scrolling content. */
 .settings-page-head {
   display: flex;
-  align-items: baseline;
-  gap: 10px;
+  align-items: center;
+  gap: 4px 12px;
   flex: none;
-  padding: 14px 10px 8px 18px;
+  padding: 18px 20px 14px;
+  flex-wrap: wrap;
 }
 
 .settings-page-title {
   flex: none;
   color: var(--text);
-  font-size: 13.5px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-size: var(--text-title);
+  font-weight: var(--weight-heading);
+  letter-spacing: -0.025em;
 }
 
 .settings-page-hint {
@@ -468,7 +471,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--text-faint);
-  font-size: 11.5px;
+  font-size: var(--text-small);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -477,6 +480,7 @@
 .settings-page-head .icon-button {
   flex: none;
   align-self: center;
+  margin-left: auto;
 }
 
 .modal-new-session {
@@ -503,13 +507,13 @@
 .settings-nav {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 3px;
   flex: none;
-  width: 180px;
-  padding: 10px;
-  /* No divider either: the list is separated from the page by space, not a
-     line, exactly like the sidebar next to the terminal card. */
+  width: 210px;
+  padding: 12px 10px;
+  /* Spacing separates navigation from the content at every layout width. */
   overflow-y: auto;
+  background: transparent;
 }
 
 .settings-nav-item {
@@ -517,10 +521,10 @@
   align-items: center;
   gap: 10px;
   width: 100%;
-  height: 36px;
-  padding: 0 8px;
+  height: 38px;
+  padding: 0 9px;
   border-radius: var(--radius-control);
-  color: var(--text);
+  color: var(--text-muted);
   font-size: 13px;
   text-align: left;
   transition:
@@ -554,10 +558,11 @@
   text-overflow: ellipsis;
 }
 
-/* The current page is marked by the wash and the accent glyph, never by a
-   colour change on the label: the text stays as readable as the rest. */
+/* Selection uses the same accent wash and medium weight as the main sidebar. */
 .settings-nav-item[data-active='true'] {
   background: var(--accent-wash);
+  color: var(--accent);
+  font-weight: var(--weight-semibold);
 }
 
 .settings-nav-item[data-active='true'] .settings-nav-icon {
@@ -567,20 +572,20 @@
 .settings-content {
   flex: 1 1 auto;
   min-width: 0;
-  padding: 16px 20px 24px;
+  padding: 20px 22px 24px;
   overflow-y: auto;
 }
 
 .settings-section {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
 }
 
 .settings-field-row {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px 24px;
+  gap: 14px 22px;
 }
 
 /* Font size, line height and letter spacing: one family of three metrics. */
@@ -591,22 +596,22 @@
 .settings-block {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
+  gap: 12px;
+  padding-top: 16px;
 }
 
 .settings-block-title {
-  color: var(--text-faint);
-  font-size: 10.5px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  color: var(--text);
+  font-size: 12px;
+  letter-spacing: 0;
+  text-transform: none;
+  font-weight: var(--weight-semibold);
 }
 
 .settings-note {
   color: var(--text-faint);
-  font-size: 11.5px;
-  line-height: 1.5;
+  font-size: var(--text-small);
+  line-height: 1.6;
 }
 
 /* -------------------------------------------------------------------- plugins */
@@ -620,11 +625,11 @@
 .settings-plugin-row {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface-raised, transparent);
+  gap: 6px;
+  padding: 14px;
+  border: 0;
+  border-radius: var(--radius-menu);
+  background: var(--surface);
 }
 
 /*
@@ -640,12 +645,12 @@
 
 .settings-plugin-name {
   color: var(--text);
-  font-size: 12.5px;
+  font-size: var(--text-body);
   line-height: 1.4;
+  font-weight: var(--weight-semibold);
 }
 
 .settings-plugin-config {
-  border-top: 1px solid var(--border);
   margin-top: 4px;
   padding-top: 4px;
 }
@@ -715,7 +720,17 @@
 .scheme-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  gap: 9px;
+}
+
+/*
+ * The rail costs the card its width. With the sidebar collapsed the settings
+ * card is a rail wider, and a fourth scheme fits on the row there; expanded, the
+ * picker keeps the three it was designed around. Driven by the shell's own
+ * state rather than by measuring the card: the sidebar is what decides it.
+ */
+.app-shell[data-sidebar='collapsed'] .scheme-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
 /*
@@ -727,20 +742,19 @@
 .scheme-card {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 6px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-field);
-  background: var(--surface);
+  gap: 8px;
+  padding: 7px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
   text-align: left;
   transition:
-    border-color var(--dur-press) ease-out,
+
     background-color var(--dur-press) ease-out,
     transform var(--dur-press) ease-out;
 }
 
 .scheme-card:hover:not(:disabled) {
-  border-color: var(--border-strong);
   background: var(--hover);
 }
 
@@ -749,7 +763,7 @@
 }
 
 .scheme-card[data-selected='true'] {
-  border-color: var(--accent);
+  background: var(--accent-wash);
 }
 
 /*
@@ -766,10 +780,10 @@
   flex-direction: column;
   justify-content: flex-end;
   gap: 5px;
-  height: 34px;
+  height: 40px;
   padding: 7px 8px;
   /* Sits inside the card's corner instead of carrying a frame of its own. */
-  border-radius: 3px;
+  border-radius: 6px;
 }
 
 .scheme-swatch-bar {
@@ -805,10 +819,11 @@
   display: block;
   min-width: 0;
   color: var(--text);
-  font-size: 11.5px;
+  font-size: var(--text-small);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+  font-weight: var(--weight-medium);
 }
 
 /* ------------------------------------------------------------ shell profiles */
@@ -830,7 +845,7 @@
 
 .profile-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) minmax(0, 1.3fr) 24px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) minmax(0, 1.3fr) 26px;
   gap: 6px;
   align-items: center;
 }
@@ -860,24 +875,23 @@
   align-items: center;
   height: 24px;
   padding: 0 10px;
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: 999px;
-  background: var(--surface);
+  background: var(--surface-subtle);
   color: var(--text-muted);
   font-size: 11.5px;
   transition:
-    border-color var(--dur-press) ease-out,
+
     background-color var(--dur-press) ease-out,
     color var(--dur-press) ease-out;
 }
 
 .chip:hover {
-  border-color: var(--border-strong);
   color: var(--text);
+  background: var(--hover);
 }
 
 .chip[data-active='true'] {
-  border-color: var(--accent);
   background: var(--accent-wash);
   color: var(--accent);
 }
@@ -896,9 +910,9 @@
 
 .identity-result {
   padding: 8px 10px;
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: var(--radius-control);
-  background: var(--surface);
+  background: var(--surface-subtle);
   color: var(--text-muted);
   font-size: 11.5px;
   line-height: 1.5;
@@ -906,27 +920,27 @@
 }
 
 .identity-result[data-tone='ok'] {
-  border-color: var(--success);
   color: var(--success);
+  background: color-mix(in srgb, var(--success) 8%, var(--surface));
 }
 
 .identity-result[data-tone='warn'] {
-  border-color: var(--warning);
   color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 8%, var(--surface));
 }
 
 .identity-result[data-tone='error'] {
-  border-color: var(--danger);
   color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
 }
 
 /* --------------------------------------------------------- terminal preview */
 
 .term-preview {
   position: relative;
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-control);
+  padding: 16px 14px;
+  border: 0;
+  border-radius: var(--radius-menu);
   background: var(--terminal-bg);
   /* Terminal surface, terminal text: `--text` is tuned for the sheet and would
      vanish on this card in a light scheme. */
@@ -987,7 +1001,7 @@
 
 .settings-cli-title {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--text);
 }
@@ -995,26 +1009,25 @@
 .settings-cli-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(214px, 1fr));
-  gap: 8px;
+  gap: 10px;
 }
 
 .settings-cli-card {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 6px;
-  padding: 11px 12px;
+  gap: 7px;
+  padding: 14px;
   text-align: left;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
+  border: 0;
+  border-radius: var(--radius-menu);
   transition:
-    border-color var(--dur-out) var(--ease-out),
+
     background-color var(--dur-out) var(--ease-out);
 }
 
 .settings-cli-card[data-state='available']:hover {
-  border-color: var(--border-strong);
   background: var(--hover);
 }
 
@@ -1023,7 +1036,7 @@
 }
 
 .settings-cli-card[data-selected='true'] {
-  border-color: var(--accent);
+  background: var(--accent-wash);
 }
 
 .settings-cli-card:disabled {
@@ -1080,7 +1093,7 @@
 }
 
 .settings-cli-state[data-state='adapter-missing'] {
-  color: var(--warn);
+  color: var(--warning);
 }
 
 .settings-cli-state[data-state='unsupported'] {
@@ -1142,14 +1155,14 @@
   gap: 2px;
   max-width: 100%;
   padding: 1px 1px 1px 10px;
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: 999px;
   background: var(--hover);
-  transition: border-color var(--dur-out) ease;
+  transition: background-color var(--dur-out) ease;
 }
 
 .credential-chip:hover {
-  border-color: var(--border-strong);
+  background: var(--hover);
 }
 
 .credential-chip-label {
