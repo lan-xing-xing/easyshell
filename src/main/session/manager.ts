@@ -258,6 +258,8 @@ interface Runtime {
   pendingInput: string;
   /** Invalidates work scheduled against an earlier state of the input line. */
   inputVersion: number;
+  /** Startup output stops being authoritative after an interactive command. */
+  hasSubmittedCommand: boolean;
   /** A submitted command's echo is not a returned shell prompt. */
   awaitingLineBreak: boolean;
   probeFailures: number;
@@ -422,6 +424,7 @@ export class SessionManager {
       credential,
       pendingInput: '',
       inputVersion: 0,
+      hasSubmittedCommand: false,
       awaitingLineBreak: false,
       probeFailures: 0,
       everConnected: false,
@@ -534,6 +537,7 @@ export class SessionManager {
     // What is on the user's line right now. The shell probe must never type on
     // top of it, and this is how the probe knows.
     const submitted = Math.max(data.lastIndexOf('\r'), data.lastIndexOf('\n'));
+    if (submitted >= 0) runtime.hasSubmittedCommand = true;
     if (submitted >= 0) runtime.pendingInput = data.slice(submitted + 1).slice(-256);
     else if (data.includes('\x03')) runtime.pendingInput = '';
     else runtime.pendingInput = `${runtime.pendingInput}${data}`.slice(-256);
@@ -910,6 +914,7 @@ export class SessionManager {
       options.signal?.addEventListener('abort', onAbort, { once: true });
       try {
         options.onStart?.();
+        if (options.visible) runtime.hasSubmittedCommand = true;
         runtime.backend?.write(`${line}\r`);
       } catch (error) {
         this.abortInjection(runtime, error instanceof Error ? error.message : String(error), false);
@@ -1843,13 +1848,13 @@ export class SessionManager {
       return;
     }
 
-    if (firstPrompt && chain.length === 1) {
+    if (firstPrompt && chain.length === 1 && (runtime.info.kind !== 'ssh' || !runtime.hasSubmittedCommand)) {
       if (runtime.candidate) {
         this.applyPromptIdentity(runtime, identity.username, identity.hostname);
       } else {
         if (hop) {
           // The first prompt can name the asset behind an SSO gateway. It is
-          // the first observed shell, not proof of an additional nested login.
+          // the first observed shell before any command was submitted.
           const old = runtime.info.metadata.os;
           if ((old.hostname && !namesAgree(old.hostname, identity.hostname)) ||
               (old.user && old.user !== identity.username)) this.forgetHostData(runtime);
@@ -1929,6 +1934,12 @@ export class SessionManager {
    */
   private collectBanner(runtime: Runtime, chunk: string): void {
     runtime.bannerText = `${runtime.bannerText}${chunk}`.slice(-8000);
+    // Only startup output can identify the initial host. After input, a banner
+    // may come from an alias, a recalled SSH command, or a login whose prompt
+    // has not arrived yet, even when nested detection is disabled. Keep the
+    // text for a confirmed nested hop, but never apply it to the initial hop.
+    if (runtime.info.kind === 'ssh' && runtime.info.metadata.endpoint.chain.length === 1 &&
+        runtime.hasSubmittedCommand) return;
     // Until the login lands, its MOTD belongs to the candidate, not the parent.
     if (runtime.candidate) return;
     if (this.recentLogin(runtime) && runtime.hasObservedPrompt && !promptIdentity(runtime.tailText)) return;
@@ -2133,7 +2144,6 @@ export class SessionManager {
     const { chain } = runtime.info.metadata.endpoint;
     const base = chain[0];
     if (!base || chain.length > 1) return;
-    if (!os.hostname && !os.user) return;
     recordHostIdentity(base, os, 'probe');
     adoptAddress(chain, os);
     base.detectedBy = 'probe';

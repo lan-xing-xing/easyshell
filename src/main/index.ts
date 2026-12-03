@@ -15,7 +15,6 @@ import { existsSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { resolveLocale, translate } from '../shared/i18n';
-import { recordHostFacts } from '../shared/profiles';
 import type {
   ApiEndpointInfo,
   ApiSettings,
@@ -48,7 +47,7 @@ import { runCliCommand } from './cli/client';
 import { extractCliArgs, parseInvocation } from './cli/parse';
 import type { CliCommand, CliParseContext } from './cli/parse';
 import { applyIdentity } from './identity/spoof';
-import { readHostPlatform } from './metadata/platform';
+import { recordInitialHostFacts } from './metadata/host-facts';
 import { paths } from './paths';
 import {
   PluginRuntime,
@@ -118,19 +117,16 @@ function broadcast(event: SessionEvent): void {
 }
 
 /**
- * Writes what a session learned about its machine onto the saved connection.
+ * Writes what the initial SSH login learned onto its saved connection.
  *
  * A probe or a login banner is the only source: nothing is ever typed into the
  * user's shell for this. A session that could not identify its host changes
  * nothing, so an unusual or unreachable machine keeps the plain terminal tile.
+ * Nested hosts only affect the current session metadata, never saved icons.
  */
 function noteHostFacts(event: SessionEvent): void {
   if (event.type !== 'session-metadata') return;
-  const { endpoint, os } = event.metadata;
-  if (endpoint.kind !== 'ssh') return;
-  const facts = readHostPlatform(os);
-  if (!facts) return;
-  const profiles = recordHostFacts(settingsStore.get().ssh.profiles, endpoint, facts, Date.now());
+  const profiles = recordInitialHostFacts(settingsStore.get().ssh.profiles, event.metadata, Date.now());
   if (!profiles) return;
   const next = settingsStore.update({ ssh: { profiles } });
   broadcast({ type: 'settings-updated', settings: next });

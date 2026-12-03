@@ -372,10 +372,10 @@ export interface SshProfile {
   /**
    * What the last session on this machine reported about itself.
    *
-   * Written by the main process whenever a probe or a login banner identifies the
-   * host, so the sidebar can draw the right tile before the next connection
-   * exists. Refreshed on every new session: the same address can come back as a
-   * different system after a reinstall.
+   * Written from the initial SSH login's probe or banner, never a nested login,
+   * so the sidebar can draw the right tile before the next connection exists.
+   * Matched by the original connection address and port. Refreshed on every new
+   * session: the same address can come back as a different system after a reinstall.
    */
   detected?: SshHostFacts;
   createdAt: number;
