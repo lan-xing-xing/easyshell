@@ -186,7 +186,12 @@ function describeSession(session: SessionInfo, focused: boolean): string {
   ];
   if (endpoint.username) parts.push(`user=${endpoint.username}`);
   if (chain.length > 1) {
+    // The two ends of the chain are what the tools differ by, so both are named
+    // here: `file-channel-on` is where a file upload lands, `shell-on` is where a
+    // command runs and where a delivery has to arrive.
     parts.push(`chain=${JSON.stringify(chain.map((hop) => hop.host ?? hop.label).join(' -> '))}`);
+    parts.push(`file-channel-on=${JSON.stringify(chain[0]?.label ?? '')}`);
+    parts.push(`shell-on=${JSON.stringify(chain[chain.length - 1]?.label ?? '')}`);
   }
   return `- ${parts.join(' ')}${focused ? '  [focused]' : ''}`;
 }
@@ -261,7 +266,16 @@ export function buildAgentPromptContext(input: AgentPromptContextInput): string 
   );
   lines.push('- Each command returns its exit code plus stdout and stderr.');
   lines.push(
-    '- For a file upload, use the easyshell MCP tools sftp_list and sftp_upload. Use the exact SFTP fileTarget returned by sftp_list and check it against the requested host, especially after an SSH hop. If the file channel serves a different machine, ask the user to select a terminal whose file panel opens the requested host. Desktop sources come from the current message attachments or the task project directory. Each upload creates a new file.',
+    '- A tab can be several machines. `chain` lists the hops from the host the tab was opened on to the machine the shell is standing on; `file-channel-on` is where the app\'s own SFTP channel ends, `shell-on` is where `terminal_run` types. After a nested login those are two different hosts, and `terminal_chain` gives the full picture for one terminal.',
+  );
+  lines.push(
+    '- Files. `sftp_list` and `sftp_upload` work on the machine the file channel ends at — the first hop of the chain. `sftp_deliver` works on the machine the shell is standing on, including a nested one: the app dials the hops in between itself with the passwords it already keeps, so nothing has to be staged on the bastion and moved twice. Always quote the fileTarget the listing returned.',
+  );
+  lines.push(
+    '- A nested machine is not an unreachable machine. Never answer "the file channel is on the bastion, so the file cannot go to the inner host" while a chain exists: call `sftp_deliver`. If it refuses because a hop has no saved password, name that login and let the user log in to it once — the app then remembers it and the delivery needs no further steps from you. Only when the app cannot build the channel itself (a distribution, a hop with no address) is the file out of reach, and then the fallback is two moves through what does exist: `sftp_upload` to the first hop, then a `terminal_run` scp from that machine to the shell\'s machine.',
+  );
+  lines.push(
+    '- Desktop sources come from the current message attachments or the task project directory. Each upload creates a new file.',
   );
   lines.push(
     input.workDir

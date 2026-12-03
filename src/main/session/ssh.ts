@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { Client } from 'ssh2';
 import type { ClientChannel, ConnectConfig, SFTPWrapper } from 'ssh2';
+import type { Duplex } from 'node:stream';
 import type { ExecResult, SessionSpecSsh, Settings } from '../../shared/types';
 import { KnownHostsStore } from './known-hosts';
 import { SshPortForwarding } from './port-forwarding';
@@ -119,6 +120,20 @@ export function startSshSession(options: SshSessionOptions): Promise<SessionBack
     sftp() {
       return new Promise<SFTPWrapper>((resolve, reject) => {
         client.sftp((error, channel) => (error ? reject(error) : resolve(channel)));
+      });
+    },
+    /**
+     * A channel to another machine, opened from the far side.
+     *
+     * This is the whole trick behind a nested login the app owns: the user's
+     * bastion is already reached, so the machine behind it is one `direct-tcpip`
+     * request away, and an SSH client can be spoken over that channel.
+     */
+    tunnel(host, port) {
+      return new Promise<Duplex>((resolve, reject) => {
+        client.forwardOut('127.0.0.1', 0, host, port, (error, channel) =>
+          error ? reject(error) : resolve(channel),
+        );
       });
     },
   };

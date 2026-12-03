@@ -16,6 +16,7 @@ import { promises as fsp, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type {
   PlatformOs,
+  SessionInfo,
   SftpEntry,
   SftpEvent,
   SftpListing,
@@ -23,6 +24,7 @@ import type {
   SftpTransfer,
 } from '../../shared/types';
 import type { SessionManager } from '../session/manager';
+import type { ChainChannel } from '../session/chain-channel';
 import {
   createLocalProvider,
   createSftpProvider,
@@ -54,7 +56,22 @@ export interface SftpManagerOptions {
   /** Where a drag out stages its copies before the OS takes them. */
   tempDir: string;
   emit: (event: SftpEvent) => void;
+  /**
+   * The channel to a machine behind a nested login. Without it the sheet still
+   * works, it just cannot reach past the host the tab was opened on.
+   */
+  chain?: ChainChannel;
 }
+
+/**
+ * Which machine a file operation is about.
+ *
+ * `file` is the machine the tab was dialed on: the one the panel shows, and the
+ * one the app's own SFTP channel ends at. `terminal` is the machine the *shell*
+ * is standing on, which is a different one after a nested login and is reached
+ * through the hop chain instead of the tab's own connection.
+ */
+export type FileTarget = 'file' | 'terminal';
 
 function messageOf(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -69,9 +86,10 @@ export class SftpManager {
 
   /* ------------------------------------------------------------- the tree */
 
-  async origin(sessionId: string): Promise<SftpOrigin | null> {
+  async origin(sessionId: string, target: FileTarget = 'file'): Promise<SftpOrigin | null> {
     const session = this.options.sessions.get(sessionId);
     if (!session) return null;
+    if (target === 'terminal') return this.terminalOrigin(session);
     const provider = await this.provider(sessionId).catch(() => null);
     if (!provider) return null;
     const home = await provider.home().catch(() => null);
@@ -92,8 +110,35 @@ export class SftpManager {
     };
   }
 
-  async list(sessionId: string, path: string): Promise<SftpListing> {
-    const provider = await this.require(sessionId);
+  /**
+   * Where the shell itself stands, when the app can open a channel there.
+   *
+   * This is the difference between "the file panel cannot see your machine" and
+   * "your machine cannot be reached": the chain names every hop, and the channel
+   * dials them, so the second answer is the only one worth giving.
+   */
+  private async terminalOrigin(session: SessionInfo): Promise<SftpOrigin | null> {
+    const plan = this.options.chain?.plan(session.id);
+    if (!plan || plan.steps.length === 0) return null;
+    const provider = await this.terminalProvider(session.id).catch(() => null);
+    if (!provider) return null;
+    const home = await provider.home().catch(() => null);
+    if (!home) return null;
+    return {
+      kind: session.kind,
+      label: plan.view.shellLabel,
+      style: provider.style,
+      root: provider.root,
+      home,
+      cwd: session.cwd ?? null,
+      // Nothing to follow: this tree is asked for, not drawn next to the shell.
+      canFollow: false,
+      nested: true,
+    };
+  }
+
+  async list(sessionId: string, path: string, target: FileTarget = 'file'): Promise<SftpListing> {
+    const provider = await this.require(sessionId, target);
     const entries = await provider.list(path);
     return { path, parent: parentPath(provider.style, path), entries };
   }
@@ -130,18 +175,31 @@ export class SftpManager {
     }
   }
 
-  /** An Agent upload creates one file on the same channel the panel uses. */
+  /**
+   * An Agent upload creates one file on the same channel the panel uses.
+   *
+   * `target` decides which channel that is: the tab's own (the machine it was
+   * dialed on) or the chain's (the machine the shell is standing on). Both write
+   * a new file and never overwrite one, and both read the same vault.
+   */
   async uploadNewFile(
-    sessionId: string, fileTarget: string, destDir: string, localPath: string, signal: AbortSignal,
+    sessionId: string,
+    fileTarget: string,
+    destDir: string,
+    localPath: string,
+    signal: AbortSignal,
+    target: FileTarget = 'file',
   ): Promise<string> {
-    const provider = await this.require(sessionId);
-    const source = await fsp.stat(localPath);
-    if (!source.isFile()) throw new Error('the upload source must be a regular file');
     const session = this.options.sessions.get(sessionId);
-    if (!session || session.status !== 'connected' ||
-        (session.metadata.endpoint.chain[0]?.label ?? session.title) !== fileTarget) {
+    const current = target === 'terminal'
+      ? this.options.chain?.plan(sessionId)?.view.shellLabel ?? ''
+      : session?.metadata.endpoint.chain[0]?.label ?? session?.title ?? '';
+    if (!session || session.status !== 'connected' || current !== fileTarget) {
       throw new Error('the SFTP target changed, list it again before uploading');
     }
+    const provider = await this.require(sessionId, target);
+    const source = await fsp.stat(localPath);
+    if (!source.isFile()) throw new Error('the upload source must be a regular file');
     if (!provider.uploadNew) throw new Error('this session has no SSH file channel');
     const name = basename(localPath);
     const path = destDir.replace(/\/+$/, '') + '/' + name;
@@ -245,10 +303,32 @@ export class SftpManager {
     return path.split('/').filter(Boolean).pop() ?? path;
   }
 
-  private async require(sessionId: string): Promise<FileProvider> {
+  private async require(sessionId: string, target: FileTarget = 'file'): Promise<FileProvider> {
+    if (target === 'terminal') return this.terminalProvider(sessionId);
     const provider = await this.provider(sessionId);
     if (!provider) throw new Error('this session has no file channel');
     return provider;
+  }
+
+  /**
+   * A provider on the machine the shell is standing on.
+   *
+   * The channel itself is what is cached (inside `ChainChannel`), not this
+   * object: a second call costs no round trip, and a channel that was dropped
+   * for being idle is dialed again instead of handing back a dead handle.
+   */
+  private async terminalProvider(sessionId: string): Promise<FileProvider> {
+    const chain = this.options.chain;
+    if (!chain) throw new Error('nested file channels are not available');
+    const plan = chain.plan(sessionId);
+    if (!plan) throw new Error('this terminal is gone');
+    if (plan.steps.length === 0) {
+      throw new Error(
+        plan.view.reason ?? 'the shell is on the machine the file channel is already on',
+      );
+    }
+    const handle = await chain.connect(sessionId);
+    return createSftpProvider(await handle.sftp());
   }
 
   /**

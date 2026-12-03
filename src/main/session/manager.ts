@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { Duplex } from 'node:stream';
 import type { SFTPWrapper } from 'ssh2';
 import type {
   ExecResult,
@@ -1032,6 +1033,23 @@ export class SessionManager {
     const runtime = this.runtimes.get(id);
     if (!runtime || runtime.closed || !runtime.backend?.sftp) return Promise.resolve(null);
     return runtime.backend.sftp().catch(() => null);
+  }
+
+  /**
+   * A channel through this terminal's own connection to another machine.
+   *
+   * A nested login lives on the far side of a connection the tab already holds,
+   * so a second hop is one tunnel away - no new route, no new port on the
+   * desktop. Refusing here rather than guessing is deliberate: a session that
+   * cannot carry a channel is a session whose nested machine stays out of reach.
+   */
+  tunnel(id: string, host: string, port: number): Promise<Duplex> {
+    const runtime = this.runtimes.get(id);
+    const backend = runtime?.backend;
+    if (!runtime || runtime.closed || !backend?.tunnel) {
+      return Promise.reject(new Error('this terminal cannot carry a channel to another machine'));
+    }
+    return backend.tunnel(host, port);
   }
 
   setProbeEnabled(id: string, enabled: boolean): void {

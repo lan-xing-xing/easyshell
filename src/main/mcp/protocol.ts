@@ -32,7 +32,9 @@ export const TOOLS: ToolDefinition[] = [
     name: 'terminal_list',
     description:
       'List the terminals the user has open in EasyShell: local shells, WSL distributions and SSH sessions. ' +
-      'Each entry has an id, the machine it is connected to, and whether it is the focused one. ' +
+      'Each entry names the machine the tab is on, and — for an SSH tab — its hop chain: the first hop is where ' +
+      "the tab's own SFTP channel ends, the last hop is the machine the shell is standing on right now. " +
+      'After a nested login those are two different machines, which decides which tool can reach which. ' +
       'Call this first when you do not know which terminal to use.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
@@ -48,7 +50,7 @@ export const TOOLS: ToolDefinition[] = [
       'Never start an interactive program (vim, top, less, a pager): a terminal that is still on its own machine ' +
       'runs the command without a TTY and it hangs until it is killed, and on a machine reached from inside the ' +
       'terminal the command is typed into that shell, where a full-screen program blocks everything after it. ' +
-      'Use this for remote shell commands. For file transfers use sftp_upload.',
+      'Use this for remote shell commands. For files use sftp_deliver (the machine the shell is on) or sftp_upload.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -91,15 +93,42 @@ export const TOOLS: ToolDefinition[] = [
     },
   },
   {
+    name: 'terminal_chain',
+    description:
+      'The login chain of one SSH terminal: every hop from the host the tab was opened on to the machine the ' +
+      'shell is standing on, which hop the app\'s own SFTP channel ends at, and whether the app can open a file ' +
+      'channel of its own on the shell\'s machine (it can when each hop in between has a saved password, because ' +
+      'it dials them the way `ssh -J` does). Call this before you decide a nested machine is unreachable, and ' +
+      'before placing a file on it.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        session_id: {
+          type: 'string',
+          description: 'The SSH terminal to describe. Omit it to use the focused terminal.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'sftp_list',
     description:
-      'List files over the same SFTP channel as the file panel of a connected SSH terminal. ' +
-      'Returns the SFTP file target and the interactive terminal target separately. ' +
-      'After a nested login the file target can still be the original connection.',
+      'List files over SFTP, on one of the two machines an SSH tab carries. `target: "file"` (the default) is ' +
+      'the machine the tab was opened on — what the file panel shows. `target: "terminal"` is the machine the ' +
+      'shell is standing on now, which after a nested login is a different one; it is reached through the hop ' +
+      'chain and needs a saved password for every hop. Returns the fileTarget that an upload must quote, and ' +
+      'names both machines so you can see which one you listed.',
     inputSchema: {
       type: 'object',
       properties: {
         session_id: { type: 'string', description: 'The SSH terminal id returned by terminal_list.' },
+        target: {
+          type: 'string',
+          enum: ['file', 'terminal'],
+          description:
+            '"file" for the machine the tab was opened on, "terminal" for the machine the shell is on. Defaults to "file".',
+        },
         remote_dir: { type: 'string', description: 'Absolute SFTP directory. Omit to list the SFTP home.' },
         offset: { type: 'integer', minimum: 0, description: 'Use the previous nextOffset for another page.' },
       },
@@ -110,10 +139,11 @@ export const TOOLS: ToolDefinition[] = [
   {
     name: 'sftp_upload',
     description:
-      'Upload one desktop file using the existing SSH terminal file channel. ' +
-      'The source must be attached to the current message or be inside the task project directory. ' +
-      'Keeps the source filename and creates a new file. An existing destination fails. ' +
-      'Call sftp_list first and check that its fileTarget is the host the user asked for.',
+      "Upload one desktop file to the machine the tab's file channel ends on — the first hop of the chain, " +
+      'not the machine a nested shell is standing on. The source must be attached to the current message or be ' +
+      'inside the task project directory. Keeps the source filename and creates a new file; an existing ' +
+      'destination fails. Call sftp_list with target "file" first and check its fileTarget. To place a file on ' +
+      'the machine the shell is on, use sftp_deliver.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -121,6 +151,33 @@ export const TOOLS: ToolDefinition[] = [
         file_target: { type: 'string', description: 'The exact fileTarget returned by sftp_list.' },
         local_path: { type: 'string', description: 'Absolute source file path on the desktop.' },
         remote_dir: { type: 'string', description: 'Absolute destination directory on the SFTP target.' },
+      },
+      required: ['session_id', 'file_target', 'local_path', 'remote_dir'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'sftp_deliver',
+    description:
+      'Upload one desktop file to the machine the shell is standing on, including a machine that is only ' +
+      'reachable through a nested login behind a bastion. The app builds a connection of its own along the hop ' +
+      'chain with the passwords it already keeps, so the file lands next to the shell instead of on the bastion, ' +
+      'and nothing has to be moved twice. When a hop has no saved password the call fails and says which login ' +
+      'is missing — do not fall back to the file panel, tell the user. The source must be attached to the current ' +
+      'message or be inside the task project directory. Keeps the source filename and creates a new file.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        session_id: { type: 'string', description: 'The SSH terminal id returned by terminal_list.' },
+        file_target: {
+          type: 'string',
+          description: 'The fileTarget of the listed target: the shell\'s machine, as sftp_list reports it with target "terminal".',
+        },
+        local_path: { type: 'string', description: 'Absolute source file path on the desktop.' },
+        remote_dir: {
+          type: 'string',
+          description: "Absolute destination directory on the machine the shell is standing on.",
+        },
       },
       required: ['session_id', 'file_target', 'local_path', 'remote_dir'],
       additionalProperties: false,
@@ -138,12 +195,38 @@ function text(value: string): ToolResult {
   return { content: [{ type: 'text', text: value }] };
 }
 
+/**
+ * One hop, drawn the way the chain reads: leftmost is the host the tab dialed.
+ *
+ * The marks are the whole point: they say which tool operates on which machine,
+ * which is the thing an agent cannot see from a bare `target=` string.
+ */
+function describeHop(raw: unknown): string {
+  const hop = (raw ?? {}) as Record<string, unknown>;
+  const label = String(hop['label'] ?? '');
+  const address =
+    typeof hop['host'] === 'string' && hop['host'] && hop['host'] !== label
+      ? ` [${String(hop['username'] ?? '')}@${hop['host']}${
+          typeof hop['port'] === 'number' ? `:${hop['port']}` : ''
+        }]`
+      : '';
+  const marks: string[] = [];
+  if (hop['sameHost'] === true) marks.push('same machine, other account');
+  if (hop['fileChannel'] === true) marks.push('file channel — sftp_upload');
+  if (hop['shell'] === true) marks.push('shell — terminal_run, sftp_deliver');
+  if (hop['savedPassword'] === true) marks.push('password saved');
+  return `- ${String(hop['index'] ?? '')}. ${label}${address}${
+    marks.length > 0 ? ` (${marks.join('; ')})` : ''
+  }`;
+}
+
 export function describeSessions(payload: Record<string, unknown>): string {
   const sessions = Array.isArray(payload['sessions']) ? payload['sessions'] : [];
   if (sessions.length === 0) {
     return 'No terminals are open. Ask the user to open one before running anything.';
   }
-  const lines = sessions.map((raw) => {
+  const lines: string[] = [];
+  for (const raw of sessions) {
     const session = (raw ?? {}) as Record<string, unknown>;
     const parts = [
       `id=${String(session['id'] ?? '')}`,
@@ -153,9 +236,70 @@ export function describeSessions(payload: Record<string, unknown>): string {
     ];
     if (typeof session['cwd'] === 'string') parts.push(`cwd=${session['cwd']}`);
     if (session['focused'] === true) parts.push('focused');
-    return `- ${parts.join(' ')}`;
-  });
+    lines.push(`- ${parts.join(' ')}`);
+    const hops = Array.isArray(session['hops']) ? session['hops'] : [];
+    if (hops.length === 0) continue;
+    lines.push(
+      `  sftp_upload writes on ${String(session['fileTarget'] ?? '?')}; ` +
+        `terminal_run acts on ${String(session['shellTarget'] ?? '?')}`,
+    );
+    for (const hop of hops) lines.push(`  ${describeHop(hop)}`);
+    if (session['nested'] === true) {
+      lines.push(
+        session['chainReachable'] === true
+          ? "  the app can open a file channel of its own on the shell's machine: sftp_deliver writes there"
+          : `  no channel of the app's own to the shell's machine: ${String(
+              session['chainBlockedBy'] ?? 'unknown reason',
+            )}`,
+      );
+    }
+  }
   return [`Terminals (${sessions.length}):`, ...lines].join('\n');
+}
+
+/** What `terminal_chain` answers: the chain, and what it can carry. */
+export function describeChain(payload: Record<string, unknown>): string {
+  const hops = Array.isArray(payload['hops']) ? payload['hops'] : [];
+  const nested = payload['nested'] === true;
+  const reachable = payload['reachable'] === true;
+  const lines = [
+    `terminal: ${String(payload['sessionId'] ?? '')}`,
+    `login chain (${hops.length} hop${hops.length === 1 ? '' : 's'}):`,
+  ];
+  for (const hop of hops) lines.push(`  ${describeHop(hop)}`);
+  lines.push('');
+  lines.push(`sftp_upload writes on: ${String(payload['fileLabel'] ?? '')}`);
+  lines.push(`terminal_run and sftp_deliver act on: ${String(payload['shellLabel'] ?? '')}`);
+  if (!nested) {
+    lines.push('The shell is on the first hop: sftp_upload and terminal_run reach the same machine.');
+    return lines.join('\n');
+  }
+  lines.push(
+    reachable
+      ? 'The app can open its own file channel on the shell\'s machine: use sftp_deliver, or sftp_list with target "terminal".'
+      : `The app cannot open a channel to the shell's machine: ${String(payload['reason'] ?? 'unknown reason')}.`,
+  );
+  const missing = Array.isArray(payload['missing']) ? payload['missing'].map(String) : [];
+  if (missing.length > 0) {
+    lines.push(
+      `Missing saved password for: ${missing.join(', ')}. Once the user logs in to that host in this terminal and keeps the password, the delivery needs no further steps. Until then the fallback is two moves: sftp_upload to the first hop, then terminal_run a scp from that machine to the shell's machine.`,
+    );
+  }
+  return lines.join('\n');
+}
+
+/** What `sftp_deliver` answers: where the file landed, and how it got there. */
+export function describeDeliver(payload: Record<string, unknown>): string {
+  const chain = Array.isArray(payload['chain']) ? payload['chain'] : [];
+  const route = chain
+    .map((hop) => String((hop as Record<string, unknown>)['label'] ?? ''))
+    .filter(Boolean)
+    .join(' -> ');
+  return [
+    `delivered: ${String(payload['path'] ?? '')}`,
+    `machine: ${String(payload['fileTarget'] ?? '')}`,
+    `via: a channel of the app's own${route ? `, dialed ${route}` : ''}`,
+  ].join('\n');
 }
 
 export function describeRun(payload: Record<string, unknown>): ToolResult {
@@ -206,17 +350,40 @@ export async function callTool(
     });
     return describeRun(payload);
   }
-  if (name === 'sftp_list' || name === 'sftp_upload') {
-    const payload = await call(name === 'sftp_list' ? '/sftp/list' : '/sftp/upload', {
+  if (name === 'terminal_chain') {
+    const sessionId = typeof args['session_id'] === 'string' ? args['session_id'].trim() : '';
+    const payload = await call(
+      `/chain${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`,
+    );
+    return text(describeChain(payload));
+  }
+  if (name === 'sftp_list' || name === 'sftp_upload' || name === 'sftp_deliver') {
+    const path =
+      name === 'sftp_list' ? '/sftp/list' : name === 'sftp_upload' ? '/sftp/upload' : '/sftp/deliver';
+    const payload = await call(path, {
       method: 'POST',
       body: {
         sessionId: args['session_id'],
+        target: args['target'],
         fileTarget: args['file_target'],
         localPath: args['local_path'],
         remoteDir: args['remote_dir'],
         offset: args['offset'],
       },
     });
+    if (name === 'sftp_deliver') return text(describeDeliver(payload));
+    if (name === 'sftp_list') {
+      // A listing of the first hop is the common answer to a nested question, and
+      // saying so here is what stops an agent from reporting the inner machine as
+      // unreachable when it merely asked the wrong machine.
+      const note =
+        payload['nested'] === true && payload['target'] !== 'terminal'
+          ? `\nnote: this is the machine the tab was opened on. The shell is on ${String(
+              payload['terminalTarget'] ?? '',
+            )}; list it with target "terminal", and write there with sftp_deliver.`
+          : '';
+      return text(JSON.stringify(payload) + note);
+    }
     return text(JSON.stringify(payload));
   }
   return { ...text(`unknown tool: ${name}`), isError: true };

@@ -58,6 +58,7 @@ import {
   releaseRequest,
 } from './plugins';
 import { SftpManager } from './sftp/manager';
+import { ChainChannel } from './session/chain-channel';
 import { KnownHostsStore } from './session/known-hosts';
 import { SessionManager } from './session/manager';
 import { testSshConnection } from './session/ssh';
@@ -79,6 +80,7 @@ let controlServer: ControlServer | null = null;
 let agentManager: AgentManager | null = null;
 let agentBridge: AgentBridge | null = null;
 let sftpManager: SftpManager | null = null;
+let chainChannel: ChainChannel | null = null;
 let manager: SessionManager;
 let wslDistributions: string[] = [];
 
@@ -691,17 +693,27 @@ async function startApp(): Promise<void> {
     },
   });
 
+  // The hop chain is shared by the file sheet and the agent bridge: one cache of
+  // channels means an agent's delivery and a listing reuse the same connection.
+  chainChannel = new ChainChannel({
+    sessions: manager,
+    getSettings: () => settingsStore.get(),
+    knownHosts,
+  });
+
   sftpManager = new SftpManager({
     sessions: manager,
     platform,
     homeDir: homedir(),
     tempDir: app.getPath('temp'),
     emit: broadcastSftp,
+    chain: chainChannel,
   });
 
   agentBridge = new AgentBridge({
     sessions: manager,
     sftp: sftpManager,
+    chain: chainChannel,
     authorizeUpload: async (input) => agentManager?.authorizeBridgeUpload(input) ?? {},
     getSettings: () => settingsStore.get(),
     focused: () => agentManager?.focused() ?? null,
@@ -823,6 +835,7 @@ async function startApp(): Promise<void> {
     persistWindowBounds();
     manager.shutdown();
     agentManager?.shutdown();
+    chainChannel?.dispose();
     sftpManager?.dispose();
     void controlServer?.stop();
     void agentBridge?.stop();

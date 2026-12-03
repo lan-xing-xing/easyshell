@@ -52,6 +52,7 @@ async function start(options?: {
   /** Left out on purpose in the test that proves a bridge without a gate refuses. */
   authorize?: Authorize | null;
   sftp?: BridgeOptions['sftp'];
+  chain?: BridgeOptions['chain'];
   authorizeUpload?: BridgeOptions['authorizeUpload'];
 }): Promise<Stub> {
   const focus = vi.fn();
@@ -71,6 +72,7 @@ async function start(options?: {
     getSettings: () => settings,
     focused: () => options?.focused ?? null,
     sftp: options?.sftp,
+    chain: options?.chain,
     authorizeUpload: options?.authorizeUpload,
     ...(options?.authorize === null ? {} : { authorize }),
   });
@@ -107,6 +109,38 @@ function call(
   });
 }
 
+/** A two-hop chain in the shape `planChain` produces: bastion, then the shell. */
+function nestedPlan() {
+  return {
+    view: {
+      hops: [
+        {
+          index: 1, label: 'ops@172.20.20.2', host: '172.20.20.2', username: 'ops', port: 22,
+          sameHost: false, method: 'ssh', shell: false, fileChannel: true, savedPassword: true,
+        },
+        {
+          index: 2, label: 'root@172.20.20.5', host: '172.20.20.5', username: 'root', port: 22,
+          sameHost: false, method: 'ssh', shell: true, fileChannel: false, savedPassword: true,
+        },
+      ],
+      nested: true,
+      fileHop: 0,
+      shellHop: 1,
+      fileLabel: 'ops@172.20.20.2',
+      shellLabel: 'root@172.20.20.5',
+      reachable: true,
+      missing: [] as string[],
+      reason: undefined as string | undefined,
+    },
+    steps: [{ host: '172.20.20.5', port: 22, username: 'root', password: 'secret' }],
+  };
+}
+
+/** The channel service, as the bridge uses it: a plan, and a dial it never makes here. */
+function chainStub(plan: ReturnType<typeof nestedPlan>): BridgeOptions['chain'] {
+  return { plan: () => plan, connect: vi.fn() } as never;
+}
+
 describe('the agent bridge', () => {
   it('reports the underlying SFTP target and checks it before any upload', async () => {
     const localPath = process.platform === 'win32' ? 'C:\\test\\config.bin' : '/test/config.bin';
@@ -122,7 +156,7 @@ describe('the agent bridge', () => {
     });
     const listing = await call(stub, '/sftp/list', { sessionId: 'sess-1' });
     expect(await listing.json()).toMatchObject({ fileTarget: 'deploy@base', terminalTarget: 'root@inner', nested: true });
-    expect(list).toHaveBeenCalledWith('sess-1', '/home/deploy');
+    expect(list).toHaveBeenCalledWith('sess-1', '/home/deploy', 'file');
 
     const input = { sessionId: 'sess-1', localPath, remoteDir: '/srv' };
     expect((await call(stub, '/sftp/upload', { ...input, fileTarget: 'root@inner' })).status).toBe(409);
@@ -131,7 +165,14 @@ describe('the agent bridge', () => {
 
     const uploaded = await call(stub, '/sftp/upload', { ...input, fileTarget: 'deploy@base' });
     expect(await uploaded.json()).toMatchObject({ fileTarget: 'deploy@base', path: '/srv/config.bin' });
-    expect(uploadNewFile).toHaveBeenCalledWith('sess-1', 'deploy@base', '/srv', localPath, expect.any(AbortSignal));
+    expect(uploadNewFile).toHaveBeenCalledWith(
+      'sess-1',
+      'deploy@base',
+      '/srv',
+      localPath,
+      expect.any(AbortSignal),
+      'file',
+    );
   });
 
   it('is bound to loopback on a port nobody had to pick', async () => {
@@ -303,5 +344,149 @@ describe('the agent bridge', () => {
     await call(stub, '/run', { command: 'uptime' }, stub.token, 'task-7');
 
     expect(stub.authorize).toHaveBeenCalledWith(expect.objectContaining({ taskId: 'task-7' }));
+  });
+
+  it('delivers a file to the machine the shell is standing on', async () => {
+    const localPath = process.platform === 'win32' ? 'C:\\test\\app.conf' : '/test/app.conf';
+    const uploadNewFile = vi.fn(async () => '/srv/app.conf');
+    const authorizeUpload = vi.fn(async () => ({ localPath }));
+    const stub = await start({
+      sessions: [session('sess-1', 'root@172.20.20.5')],
+      sftp: { origin: vi.fn(), list: vi.fn(), uploadNewFile },
+      chain: chainStub(nestedPlan()),
+      authorizeUpload,
+    });
+
+    const response = await call(stub, '/sftp/deliver', {
+      sessionId: 'sess-1',
+      fileTarget: 'root@172.20.20.5',
+      localPath,
+      remoteDir: '/srv',
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      sessionId: 'sess-1',
+      fileTarget: 'root@172.20.20.5',
+      path: '/srv/app.conf',
+      via: 'chain',
+    });
+    // The gate is asked once, for the machine the file really lands on.
+    expect(authorizeUpload).toHaveBeenCalledWith(
+      expect.objectContaining({ tool: 'sftp_deliver', fileTarget: 'root@172.20.20.5', destDir: '/srv' }),
+    );
+    expect(uploadNewFile).toHaveBeenCalledWith(
+      'sess-1',
+      'root@172.20.20.5',
+      '/srv',
+      localPath,
+      expect.any(AbortSignal),
+      'terminal',
+    );
+  });
+
+  it('refuses a delivery that needs a password the vault does not have', async () => {
+    const localPath = process.platform === 'win32' ? 'C:\\test\\app.conf' : '/test/app.conf';
+    const uploadNewFile = vi.fn(async () => '/srv/app.conf');
+    const authorizeUpload = vi.fn(async () => ({ localPath }));
+    const plan = nestedPlan();
+    plan.view = {
+      ...plan.view,
+      reachable: false,
+      missing: ['root@172.20.20.5'],
+      reason: 'no saved password for root@172.20.20.5',
+    };
+    const stub = await start({
+      sessions: [session('sess-1', 'root@172.20.20.5')],
+      sftp: { origin: vi.fn(), list: vi.fn(), uploadNewFile },
+      chain: chainStub(plan),
+      authorizeUpload,
+    });
+
+    const response = await call(stub, '/sftp/deliver', {
+      sessionId: 'sess-1',
+      fileTarget: 'root@172.20.20.5',
+      localPath,
+      remoteDir: '/srv',
+    });
+
+    expect(response.status).toBe(409);
+    const body = (await response.json()) as { error: string; missing?: string[] };
+    expect(body.error).toContain('root@172.20.20.5');
+    expect(body.missing).toEqual(['root@172.20.20.5']);
+    expect(authorizeUpload).not.toHaveBeenCalled();
+    expect(uploadNewFile).not.toHaveBeenCalled();
+  });
+
+  it('refuses a delivery when the shell is on the first hop', async () => {
+    const localPath = process.platform === 'win32' ? 'C:\\test\\app.conf' : '/test/app.conf';
+    const plan = nestedPlan();
+    plan.view = { ...plan.view, nested: false, fileLabel: 'root@172.20.20.5', shellLabel: 'root@172.20.20.5' };
+    const stub = await start({
+      sessions: [session('sess-1', 'root@172.20.20.5')],
+      sftp: { origin: vi.fn(), list: vi.fn(), uploadNewFile: vi.fn() },
+      chain: chainStub(plan),
+    });
+
+    const response = await call(stub, '/sftp/deliver', {
+      sessionId: 'sess-1',
+      fileTarget: 'root@172.20.20.5',
+      localPath,
+      remoteDir: '/srv',
+    });
+
+    expect(response.status).toBe(409);
+    expect(((await response.json()) as { error: string }).error).toContain('sftp_upload');
+  });
+
+  it('lays out the hop chain of one terminal', async () => {
+    const stub = await start({
+      sessions: [session('sess-1', 'root@172.20.20.5')],
+      chain: chainStub(nestedPlan()),
+    });
+
+    const response = await call(stub, '/chain?sessionId=sess-1');
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      sessionId: 'sess-1',
+      nested: true,
+      reachable: true,
+      fileLabel: 'ops@172.20.20.2',
+      shellLabel: 'root@172.20.20.5',
+    });
+    expect((body['hops'] as Array<Record<string, unknown>>).map((hop) => hop['label'])).toEqual([
+      'ops@172.20.20.2',
+      'root@172.20.20.5',
+    ]);
+    // Nothing that could be replayed: a hop is a description, not a login.
+    expect(JSON.stringify(body)).not.toContain('secret');
+  });
+
+  it('lists the machine the shell is on when the terminal target is asked for', async () => {
+    const origin = vi.fn(async () => ({
+      kind: 'ssh' as const,
+      label: 'root@172.20.20.5',
+      nested: true,
+      style: 'posix' as const,
+      root: '/',
+      home: '/root',
+      cwd: null,
+      canFollow: false,
+    }));
+    const list = vi.fn(async () => ({ path: '/root', parent: '/', entries: [] }));
+    const stub = await start({
+      sessions: [session('sess-1', 'root@172.20.20.5')],
+      sftp: { origin, list, uploadNewFile: vi.fn() },
+      chain: chainStub(nestedPlan()),
+    });
+
+    const response = await call(stub, '/sftp/list', { sessionId: 'sess-1', target: 'terminal' });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ target: 'terminal', fileTarget: 'root@172.20.20.5' });
+    expect(origin).toHaveBeenCalledWith('sess-1', 'terminal');
+    expect(list).toHaveBeenCalledWith('sess-1', '/root', 'terminal');
   });
 });

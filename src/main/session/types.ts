@@ -1,3 +1,4 @@
+import type { Duplex } from 'node:stream';
 import type { SFTPWrapper } from 'ssh2';
 import type { PortForwardFailure } from '../../shared/port-forwards';
 import type { ExecResult, SessionKind } from '../../shared/types';
@@ -52,6 +53,12 @@ export interface SessionBackend {
    * costs no second login and inherits the session's credentials.
    */
   sftp?(): Promise<SFTPWrapper>;
+  /**
+   * A TCP channel through this connection to another machine, which is how a
+   * nested login gets a connection of its own: the app dials hop one, then asks
+   * it for a channel to hop two, and speaks SSH over the result.
+   */
+  tunnel?(host: string, port: number): Promise<Duplex>;
 }
 export function emptyExecResult(): ExecResult {
   return { code: null, stdout: '', stderr: '', timedOut: false };

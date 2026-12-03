@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SFTPWrapper } from 'ssh2';
 import type { SessionInfo } from '../../src/shared/types';
 import type { SessionManager } from '../../src/main/session/manager';
+import type { ChainChannel } from '../../src/main/session/chain-channel';
 import { SftpManager } from '../../src/main/sftp/manager';
 
 function setup() {
@@ -67,5 +68,80 @@ describe('SFTP channel initialization', () => {
     expect(await second).toMatchObject({ home: '/home/demo' });
     await manager.list(session.id, '/home/demo');
     expect(openSftp).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * The second machine of a tab: the one the shell is standing on.
+ *
+ * The panel keeps showing the host the tab was dialed on, but the machine behind
+ * a nested login is not out of reach — the chain channel dials it, and these are
+ * the rules for asking that channel for something.
+ */
+function nestedSetup() {
+  const session = {
+    id: 'ssh-2', kind: 'ssh', title: 'inner', status: 'connected', cwd: '/srv',
+    metadata: {
+      endpoint: {
+        chain: [
+          { label: 'ops@bastion', host: '172.20.20.2', username: 'ops' },
+          { label: 'root@inner', host: '172.20.20.5', username: 'root' },
+        ],
+      },
+    },
+  } as unknown as SessionInfo;
+  const channel = {
+    realpath: (_path: string, callback: (error: null, path: string) => void) => callback(null, '/root'),
+    readdir: (_path: string, callback: (error: null, entries: []) => void) => callback(null, []),
+  } as unknown as SFTPWrapper;
+  const connect = vi.fn(async () => ({
+    label: 'root@inner',
+    sftp: async () => channel,
+    close: () => undefined,
+  }));
+  const plan = {
+    view: {
+      hops: [], nested: true, fileHop: 0, shellHop: 1,
+      fileLabel: 'ops@bastion', shellLabel: 'root@inner', reachable: true, missing: [],
+    },
+    steps: [{ host: '172.20.20.5', port: 22, username: 'root', password: 'secret' }],
+  };
+  const manager = new SftpManager({
+    sessions: { get: () => session } as unknown as SessionManager,
+    platform: 'linux',
+    homeDir: '/home/demo',
+    tempDir: '/unused',
+    emit: () => undefined,
+    chain: { plan: () => plan, connect } as unknown as ChainChannel,
+  });
+  return { manager, connect, session };
+}
+
+describe('the machine behind a nested login', () => {
+  it("reports the shell's own machine as the terminal target", async () => {
+    const { manager, connect } = nestedSetup();
+
+    expect(await manager.origin('ssh-2', 'terminal')).toMatchObject({
+      label: 'root@inner',
+      home: '/root',
+      nested: true,
+      canFollow: false,
+    });
+    expect(connect).toHaveBeenCalledWith('ssh-2');
+    expect(await manager.list('ssh-2', '/root', 'terminal')).toMatchObject({ entries: [] });
+  });
+
+  it('says so instead of guessing when no chain service is wired', async () => {
+    const { manager } = setup();
+    await expect(manager.list('ssh-1', '/', 'terminal')).rejects.toThrow(/not available/);
+  });
+
+  it('refuses a terminal upload aimed at another machine', async () => {
+    const { manager } = nestedSetup();
+    const signal = new AbortController().signal;
+
+    await expect(
+      manager.uploadNewFile('ssh-2', 'root@other', '/tmp', '/nope', signal, 'terminal'),
+    ).rejects.toThrow(/target changed/);
   });
 });

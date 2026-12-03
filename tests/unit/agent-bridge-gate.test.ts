@@ -162,7 +162,7 @@ describe('SFTP upload behind the permission gate', () => {
       await pending;
       if (decision === 'allow') {
         expect(wired.uploadNewFile).toHaveBeenCalledWith(
-          terminal.id, 'deploy@file-host', '/incoming', realpathSync(path), expect.any(AbortSignal),
+          terminal.id, 'deploy@file-host', '/incoming', realpathSync(path), expect.any(AbortSignal), 'file',
         );
         expect(wired.lastReply()).toMatch(/^200 /);
       } else {

@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createConnection } from 'node:net';
 import type { ExecResult, PlatformOs, SessionKind, SessionSpecLocal, SessionSpecWsl } from '../../shared/types';
 import { withWorkingDirectory } from './types';
 import type { BackendHandlers, ExecOptions, SessionBackend } from './types';
@@ -124,6 +125,28 @@ export async function startLocalSession(
     },
     exec(command, options) {
       return runOutOfBand(plan, command, options);
+    },
+    /**
+     * A plain TCP connection opened from this machine.
+     *
+     * Nothing has to be tunneled here: the shell already stands on the machine
+     * the app is running on, so a nested login it reached is normally reachable
+     * from here as well. When it is not, the connect fails and the caller falls
+     * back to what the terminal itself can do.
+     */
+    tunnel(host, port) {
+      return new Promise((resolve, reject) => {
+        const socket = createConnection({ host, port });
+        const onError = (error: Error) => {
+          socket.destroy();
+          reject(error);
+        };
+        socket.once('error', onError);
+        socket.once('connect', () => {
+          socket.removeListener('error', onError);
+          resolve(socket);
+        });
+      });
     },
   };
 }

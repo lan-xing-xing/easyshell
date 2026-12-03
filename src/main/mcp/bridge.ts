@@ -18,8 +18,10 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { matchSession } from '../../shared/agent';
 import type { SessionInfo, Settings } from '../../shared/types';
+import type { ChainChannel } from '../session/chain-channel';
+import type { ChainView } from '../../shared/chain';
 import type { SessionManager } from '../session/manager';
-import type { SftpManager } from '../sftp/manager';
+import type { FileTarget, SftpManager } from '../sftp/manager';
 import { isAbsolute } from 'node:path';
 
 export interface AgentUploadRequest {
@@ -28,6 +30,8 @@ export interface AgentUploadRequest {
   fileTarget: string;
   localPath: string;
   destDir: string;
+  /** The tool that asked, so the transcript names the row it drew. */
+  tool?: string;
 }
 
 export interface AgentBridgeOptions {
@@ -36,6 +40,11 @@ export interface AgentBridgeOptions {
   /** The terminal the composer points at, used when a tool names none. */
   focused: () => string | null;
   sftp?: Pick<SftpManager, 'origin' | 'list' | 'uploadNewFile'>;
+  /**
+   * The hop chain of every terminal: which machine the file channel serves, and
+   * what it takes to open one on the machine the shell is standing on.
+   */
+  chain?: Pick<ChainChannel, 'plan' | 'connect'>;
   authorizeUpload?: (input: AgentUploadRequest) => Promise<{ localPath?: string; reason?: string }>;
   /**
    * The permission gate, consulted before any command runs.
@@ -100,8 +109,31 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
 }
 
-/** The shape a model can act on: enough to pick a terminal, nothing more. */
-function summarize(session: SessionInfo, focused: string | null): Record<string, unknown> {
+/**
+ * One hop, as a model needs it: where it is, who stands there, and what the app
+ * can do with it. No command line, no password, nothing to replay.
+ */
+function summarizeHop(hop: ChainView['hops'][number]): Record<string, unknown> {
+  return {
+    index: hop.index,
+    label: hop.label,
+    host: hop.host,
+    username: hop.username,
+    port: hop.port,
+    sameHost: hop.sameHost,
+    method: hop.method,
+    shell: hop.shell,
+    fileChannel: hop.fileChannel,
+    savedPassword: hop.savedPassword,
+  };
+}
+
+/** The shape a model can act on: enough to pick a terminal and place a file. */
+function summarize(
+  session: SessionInfo,
+  focused: string | null,
+  chain: ChainView | null,
+): Record<string, unknown> {
   return {
     id: session.id,
     kind: session.kind,
@@ -110,6 +142,20 @@ function summarize(session: SessionInfo, focused: string | null): Record<string,
     status: session.status,
     cwd: session.cwd,
     focused: session.id === focused,
+    // The chain is only worth reporting when it has more than one hop: a tab
+    // whose shell is still where it was dialed needs no explanation, and the
+    // `target` above already says everything about it.
+    ...(chain && chain.hops.length > 1
+      ? {
+          hops: chain.hops.map(summarizeHop),
+          fileTarget: chain.fileLabel,
+          shellTarget: chain.shellLabel,
+          nested: chain.nested,
+          // Can a file channel of the app's own be opened on the shell's machine?
+          chainReachable: chain.reachable,
+          chainBlockedBy: chain.reason ?? null,
+        }
+      : {}),
   };
 }
 
@@ -211,7 +257,11 @@ export class AgentBridge {
       if (method === 'GET' && path === '/sessions') {
         const focused = this.options.focused();
         const sessions = this.options.sessions.list();
-        reply(res, 200, { sessions: sessions.map((session) => summarize(session, focused)) });
+        reply(res, 200, {
+          sessions: sessions.map((session) =>
+            summarize(session, focused, this.planOf(session.id)),
+          ),
+        });
         return;
       }
 
@@ -295,6 +345,16 @@ export class AgentBridge {
         return;
       }
 
+      if (method === 'POST' && path === '/sftp/deliver') {
+        await this.handleDeliver(req, res);
+        return;
+      }
+
+      if (method === 'GET' && path === '/chain') {
+        this.handleChain(res, url.searchParams.get('sessionId') ?? '');
+        return;
+      }
+
       reply(res, 404, { error: 'not found' });
     } catch (error) {
       if (!res.destroyed) reply(res, 500, { error: error instanceof Error ? error.message : String(error) });
@@ -314,19 +374,31 @@ export class AgentBridge {
       reply(res, 400, { error: 'remote directory must be an absolute SFTP path' });
       return;
     }
+    // `terminal` asks about the machine the shell is standing on rather than the
+    // one the tab was dialed on: same tool, same paths, another host.
+    const target: FileTarget = body['target'] === 'terminal' ? 'terminal' : 'file';
     // Preserve remote path semantics, including .. after a symlink.
-    const origin = await files.origin(session.id);
+    const origin = await files.origin(session.id, target);
     if (!origin) {
-      reply(res, 409, { error: 'this session has no SFTP file channel' });
+      reply(res, 409, {
+        error: target === 'terminal'
+          ? this.unreachableReason(session.id)
+          : 'this session has no SFTP file channel',
+      });
       return;
     }
     if (!upload) {
-      const listing = await files.list(session.id, typeof dir === 'string' ? dir : origin.home);
+      const listing = await files.list(
+        session.id,
+        typeof dir === 'string' ? dir : origin.home,
+        target,
+      );
       const offset = typeof body['offset'] === 'number' && Number.isSafeInteger(body['offset'])
         ? Math.max(0, body['offset']) : 0;
       const entries = listing.entries.slice(offset, offset + 200);
       reply(res, 200, {
         sessionId: session.id,
+        target,
         fileTarget: origin.label,
         terminalTarget: session.metadata.endpoint.displayName,
         nested: origin.nested,
@@ -354,7 +426,7 @@ export class AgentBridge {
     try {
       const destDir = dir as string;
       const verdict = await this.options.authorizeUpload?.({
-        taskId, sessionId: session.id, fileTarget: origin.label, localPath, destDir,
+        taskId, sessionId: session.id, fileTarget: origin.label, localPath, destDir, tool: 'sftp_upload',
       });
       if (res.destroyed) return;
       if (controller.signal.aborted) {
@@ -365,12 +437,153 @@ export class AgentBridge {
         reply(res, 403, { error: verdict?.reason || 'the permission gate refused this upload' });
         return;
       }
-      const path = await files.uploadNewFile(session.id, origin.label, destDir, verdict.localPath, controller.signal);
-      if (!res.destroyed) reply(res, 200, { sessionId: session.id, fileTarget: origin.label, path });
+      const path = await files.uploadNewFile(
+        session.id,
+        origin.label,
+        destDir,
+        verdict.localPath,
+        controller.signal,
+        target,
+      );
+      if (!res.destroyed) reply(res, 200, { sessionId: session.id, target, fileTarget: origin.label, path });
     } finally {
       this.runs.delete(controller);
       res.removeListener('close', onClose);
     }
+  }
+
+  /**
+   * Puts one desktop file on the machine the shell is standing on.
+   *
+   * This is the case the file panel cannot serve: after a nested login the tab's
+   * own channel ends on the bastion, so the machine behind it is reachable only
+   * by dialing the hops in between. `ChainChannel` does exactly that with the
+   * passwords the vault already keeps, which is why a file can land on the inner
+   * host without anything being staged on the bastion first.
+   */
+  private async handleDeliver(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const body = await readJson(req);
+    const files = this.options.sftp;
+    const session = this.options.sessions.list().find((entry) => entry.id === body['sessionId']);
+    if (!files || !session || session.status !== 'connected') {
+      reply(res, 409, { error: 'select a connected terminal first' });
+      return;
+    }
+    if (session.kind !== 'ssh') {
+      reply(res, 409, { error: 'a chain delivery needs an SSH terminal: this one has no hop chain' });
+      return;
+    }
+    const plan = this.planOf(session.id);
+    if (!plan) {
+      reply(res, 409, { error: 'this terminal reports no hop chain' });
+      return;
+    }
+    if (!plan.nested) {
+      reply(res, 409, {
+        error:
+          'the shell is on the machine the file channel already serves: use sftp_upload with target "file"',
+      });
+      return;
+    }
+    if (!plan.reachable) {
+      reply(res, 409, { error: plan.reason ?? 'the chain cannot be dialed', missing: plan.missing });
+      return;
+    }
+    const dir = body['remoteDir'];
+    if (typeof dir !== 'string' || !dir.startsWith('/') || dir.includes('\0')) {
+      reply(res, 400, { error: 'remote directory must be an absolute path on the target machine' });
+      return;
+    }
+    const localPath = body['localPath'];
+    if (typeof localPath !== 'string' || !isAbsolute(localPath) || localPath.includes('\0')) {
+      reply(res, 400, { error: 'source must be an absolute path on the desktop' });
+      return;
+    }
+    if (body['fileTarget'] !== plan.shellLabel) {
+      reply(res, 409, {
+        error: 'delivery target mismatch: call sftp_list with target "terminal" and use its fileTarget',
+      });
+      return;
+    }
+    if (res.destroyed) return;
+    const taskId = this.taskOf(req);
+    const controller = new AbortController();
+    const onClose = () => controller.abort();
+    this.runs.set(controller, taskId);
+    res.once('close', onClose);
+    try {
+      const verdict = await this.options.authorizeUpload?.({
+        taskId,
+        sessionId: session.id,
+        fileTarget: plan.shellLabel,
+        localPath,
+        destDir: dir,
+        tool: 'sftp_deliver',
+      });
+      if (res.destroyed) return;
+      if (controller.signal.aborted) {
+        reply(res, 409, { error: 'interrupted' });
+        return;
+      }
+      if (!verdict?.localPath) {
+        reply(res, 403, { error: verdict?.reason || 'the permission gate refused this upload' });
+        return;
+      }
+      const path = await files.uploadNewFile(
+        session.id,
+        plan.shellLabel,
+        dir,
+        verdict.localPath,
+        controller.signal,
+        'terminal',
+      );
+      if (!res.destroyed) {
+        reply(res, 200, {
+          sessionId: session.id,
+          fileTarget: plan.shellLabel,
+          path,
+          via: 'chain',
+          chain: plan.hops.map(summarizeHop),
+        });
+      }
+    } finally {
+      this.runs.delete(controller);
+      res.removeListener('close', onClose);
+    }
+  }
+
+  /** The hop chain of one terminal, and what placing a file on it would take. */
+  private handleChain(res: ServerResponse, sessionId: string): void {
+    const session = sessionId
+      ? this.options.sessions.list().find((entry) => entry.id === sessionId) ?? null
+      : this.resolve(undefined);
+    if (!session) {
+      reply(res, 404, { error: 'terminal not found' });
+      return;
+    }
+    const plan = this.planOf(session.id);
+    if (!plan) {
+      reply(res, 404, { error: 'this terminal reports no hop chain' });
+      return;
+    }
+    reply(res, 200, { sessionId: session.id, ...plan });
+  }
+
+  /** The chain as the app reads it; see `planChain`. */
+  private planOf(sessionId: string): ChainView | null {
+    try {
+      return this.options.chain?.plan(sessionId)?.view ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Why the shell's machine has no channel of its own, in one sentence. */
+  private unreachableReason(sessionId: string): string {
+    const plan = this.planOf(sessionId);
+    if (!plan) return 'this terminal reports no hop chain';
+    if (!plan.nested) return 'the shell is on the machine the file channel already serves';
+    return plan.reason ?? 'the machine the shell is on could not be reached';
   }
 
   /**

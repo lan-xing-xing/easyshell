@@ -83,8 +83,10 @@ describe('the MCP endpoint', () => {
       'terminal_list',
       'terminal_run',
       'terminal_focus',
+      'terminal_chain',
       'sftp_list',
       'sftp_upload',
+      'sftp_deliver',
     ]);
     for (const tool of tools) expect(tool['inputSchema']).toMatchObject({ type: 'object' });
   });
@@ -224,5 +226,124 @@ describe('the MCP endpoint', () => {
     await mcp.send('not json at all');
     await mcp.send('null');
     expect(mcp.writes).toHaveLength(0);
+  });
+
+  it('draws both ends of a nested chain in the terminal list', async () => {
+    const mcp = handler(async () => ({
+      sessions: [
+        {
+          id: 'sess-1', kind: 'ssh', target: 'root@172.20.20.5', status: 'connected', focused: true,
+          cwd: '/srv',
+          hops: [
+            {
+              index: 1, label: 'ops@172.20.20.2', host: '172.20.20.2', username: 'ops', port: 22,
+              sameHost: false, method: 'ssh', shell: false, fileChannel: true, savedPassword: true,
+            },
+            {
+              index: 2, label: 'root@172.20.20.5', host: '172.20.20.5', username: 'root', port: 22,
+              sameHost: false, method: 'ssh', shell: true, fileChannel: false, savedPassword: true,
+            },
+          ],
+          fileTarget: 'ops@172.20.20.2',
+          shellTarget: 'root@172.20.20.5',
+          nested: true,
+          chainReachable: true,
+        },
+      ],
+    }));
+    await mcp.send({ jsonrpc: '2.0', id: 20, method: 'tools/call', params: { name: 'terminal_list' } });
+
+    const text = ((mcp.writes[0]?.['result'] as Record<string, unknown>)['content'] as Array<{ text: string }>)[0]?.text ?? '';
+    expect(text).toContain('sftp_upload writes on ops@172.20.20.2');
+    expect(text).toContain('terminal_run acts on root@172.20.20.5');
+    expect(text).toContain('file channel — sftp_upload');
+    expect(text).toContain('shell — terminal_run, sftp_deliver');
+    expect(text).toContain('sftp_deliver writes there');
+  });
+
+  it('describes one chain, and names the login whose password is missing', async () => {
+    const mcp = handler(async (path) => {
+      if (path === '/chain?sessionId=sess-1') {
+        return {
+          sessionId: 'sess-1',
+          hops: [
+            {
+              index: 1, label: 'ops@172.20.20.2', host: '172.20.20.2', username: 'ops', port: 22,
+              sameHost: false, method: 'ssh', shell: false, fileChannel: true, savedPassword: true,
+            },
+            {
+              index: 2, label: 'root@172.20.20.5', host: '172.20.20.5', username: 'root', port: 22,
+              sameHost: false, method: 'ssh', shell: true, fileChannel: false, savedPassword: false,
+            },
+          ],
+          nested: true,
+          reachable: false,
+          reason: 'no saved password for root@172.20.20.5',
+          missing: ['root@172.20.20.5'],
+          fileLabel: 'ops@172.20.20.2',
+          shellLabel: 'root@172.20.20.5',
+        };
+      }
+      return {};
+    });
+    await mcp.send({
+      jsonrpc: '2.0',
+      id: 21,
+      method: 'tools/call',
+      params: { name: 'terminal_chain', arguments: { session_id: 'sess-1' } },
+    });
+
+    expect(mcp.call).toHaveBeenCalledWith('/chain?sessionId=sess-1');
+    const text = ((mcp.writes[0]?.['result'] as Record<string, unknown>)['content'] as Array<{ text: string }>)[0]?.text ?? '';
+    expect(text).toContain('2 hops');
+    expect(text).toContain('cannot open a channel');
+    expect(text).toContain('Missing saved password for: root@172.20.20.5');
+    // The fallback is spelled out, so the agent never has to invent a workaround.
+    expect(text).toContain('scp');
+  });
+
+  it('delivers through the chain and reports where the file landed', async () => {
+    const mcp = handler(async (path) => {
+      if (path === '/sftp/deliver') {
+        return {
+          sessionId: 'sess-1',
+          fileTarget: 'root@172.20.20.5',
+          path: '/srv/app.conf',
+          via: 'chain',
+          chain: [{ label: 'ops@172.20.20.2' }, { label: 'root@172.20.20.5' }],
+        };
+      }
+      return {};
+    });
+    await mcp.send({
+      jsonrpc: '2.0',
+      id: 22,
+      method: 'tools/call',
+      params: {
+        name: 'sftp_deliver',
+        arguments: {
+          session_id: 'sess-1',
+          file_target: 'root@172.20.20.5',
+          local_path: '/tmp/app.conf',
+          remote_dir: '/srv',
+        },
+      },
+    });
+
+    expect(mcp.call).toHaveBeenCalledWith('/sftp/deliver', {
+      method: 'POST',
+      body: {
+        sessionId: 'sess-1',
+        target: undefined,
+        fileTarget: 'root@172.20.20.5',
+        localPath: '/tmp/app.conf',
+        remoteDir: '/srv',
+        offset: undefined,
+      },
+    });
+    const text = ((mcp.writes[0]?.['result'] as Record<string, unknown>)['content'] as Array<{ text: string }>)[0]?.text ?? '';
+    expect(text).toContain('delivered: /srv/app.conf');
+    expect(text).toContain('machine: root@172.20.20.5');
+    expect(text).toContain('ops@172.20.20.2 -> root@172.20.20.5');
   });
 });

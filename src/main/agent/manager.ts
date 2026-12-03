@@ -1194,7 +1194,7 @@ export class AgentManager {
       result.allowed = await this.askUser(task, { title, command }, result.risk, '', target, 'ask');
       if (!result.allowed) result.reason = this.say('agent.gate.deniedUpload');
     }
-    this.attachToPendingCall(task, { command, sessionId: input.sessionId }, result, 'sftp_upload');
+    this.attachToPendingCall(task, { command, sessionId: input.sessionId }, result, input.tool ?? 'sftp_upload');
     if (!result.allowed) return { reason: result.reason };
     if (this.options.getSettings().agent.permissionMode === 'read-only') {
       return { reason: this.say('agent.gate.readOnlyUpload') };
