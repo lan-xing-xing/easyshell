@@ -98,3 +98,18 @@ export function tabNumber(sessions: SessionInfo[], id: string | null): number {
   const index = sessions.findIndex((session) => session.id === id);
   return index < 0 ? 0 : index + 1;
 }
+
+/**
+ * The tab order after `id` is carried to `target`, an index counted in the list
+ * without it.
+ *
+ * Everything else keeps its relative order. The numbers in the strip are
+ * positions (see `tabNumber`), so this one move renumbers the rest: the tab that
+ * lands at 3 is called 3, and the ones it passed step back to make room.
+ */
+export function reorderTabs(ids: string[], id: string, target: number): string[] {
+  if (!ids.includes(id)) return ids.slice();
+  const rest = ids.filter((item) => item !== id);
+  rest.splice(Math.min(Math.max(target, 0), rest.length), 0, id);
+  return rest;
+}

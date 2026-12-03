@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { SessionInfo } from '@shared/types';
 import { useT } from '../i18n';
+import { useTabReorder } from '../lib/tabDrag';
 import { IconChevronDown, IconClose, IconEllipsis, IconPlus } from './Icons';
 import type { PopoverAnchor } from './Overlay';
 import { RenameField } from './RenameField';
@@ -20,6 +21,8 @@ export interface TabStripProps {
   onCommitRename: (id: string, title: string) => void;
   onCancelRename: () => void;
   onClose: (id: string) => void;
+  /** Receives the new order after a tab is dragged to another slot. */
+  onReorder: (order: string[]) => void;
 }
 
 function anchorBelow(element: HTMLElement): PopoverAnchor {
@@ -40,9 +43,18 @@ export function TabStrip({
   onCommitRename,
   onCancelRename,
   onClose,
+  onReorder,
 }: TabStripProps) {
   const t = useT();
   const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  // Press-and-slide reorder. The strip's order is the sessions array, so the
+  // commit that rearranges it is also what renumbers the tabs.
+  const reorder = useTabReorder({
+    ids: sessions.map((session) => session.id),
+    stripRef: scrollRef,
+    onReorder,
+  });
 
   // Keep the active tab visible: with many tabs open, a new session would
   // otherwise land outside the strip and look like nothing happened. Opening the
@@ -104,6 +116,8 @@ export function TabStrip({
               aria-selected={active}
               tabIndex={active ? 0 : -1}
               className="tab"
+              data-tab-id={session.id}
+              onPointerDown={reorder.onPointerDown}
               data-active={active ? 'true' : undefined}
               data-status={session.status}
               onClick={() => onActivate(session.id)}

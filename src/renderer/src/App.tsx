@@ -1092,6 +1092,7 @@ export function App({ fontsReady = true }: { fontsReady?: boolean }) {
 
         <Sidebar
           demo={isMockBridge()}
+          settingsOpen={settingsOpen}
           shells={settings.shell.profiles}
           wslDistributions={boot.wslDistributions}
           profiles={profiles}
@@ -1154,6 +1155,20 @@ export function App({ fontsReady = true }: { fontsReady?: boolean }) {
               onCommitRename={(id, title) => void renameSession(id, title)}
               onCancelRename={() => setRenamingId(null)}
               onClose={(id) => void closeSession(id)}
+              onReorder={(order) => {
+                // Drag-to-arrange in the strip. The array is the order, so the
+                // numbers the agent composer quotes renumber themselves; a
+                // stripper or a partial list is ignored rather than applied.
+                const current = sessionsRef.current;
+                const byId = new Map(current.map((session) => [session.id, session]));
+                const next = order.flatMap((id) => {
+                  const session = byId.get(id);
+                  return session ? [session] : [];
+                });
+                if (next.length !== current.length) return;
+                sessionsRef.current = next;
+                setSessions(next);
+              }}
             />
             <TitleBar
               platform={boot.platform}
