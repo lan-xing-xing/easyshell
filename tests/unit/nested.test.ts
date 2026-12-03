@@ -176,6 +176,22 @@ describe('NestedDetector', () => {
     expect(second).toHaveLength(0);
   });
 
+  it.each([
+    'C:\\Users\\demo', 'D:/work', 'PowerShell 7', 'Windows PowerShell',
+    'Administrator: Windows PowerShell', '管理员: 命令提示符', 'cmd.exe - npm test',
+    '\\\\server\\share',
+  ])('does not read the Windows title %s as a hostname', (title) => {
+    const detector = new NestedDetector(true);
+    expect(detector.feedOutput(`\x1b]0;${title}\x07`)).toEqual([]);
+  });
+
+  it('still recognizes a domain account and a single-letter host', () => {
+    const detector = new NestedDetector(true);
+    expect(detector.feedOutput('\x1b]2;DOMAIN\\alice@C:~\x07')).toEqual([
+      { type: 'title', host: 'C', username: 'DOMAIN\\alice', label: 'DOMAIN\\alice@C' },
+    ]);
+  });
+
   it('pops the chain when the connection reports closed', () => {
     const detector = new NestedDetector(true);
     const signals = detector.feedOutput('Shared connection to 198.18.0.9 closed.\r\n');

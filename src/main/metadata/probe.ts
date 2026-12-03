@@ -7,7 +7,8 @@
  * the user is looking at.
  */
 
-import type { OsInfo } from '../../shared/types';
+import type { OsInfo, OsInfoField, OsInfoUnavailable } from '../../shared/types';
+import { OS_INFO_FIELDS, withAvailability } from '../../shared/os-info';
 
 /**
  * Script for any POSIX shell (local Linux/macOS, WSL, remote SSH).
@@ -34,23 +35,70 @@ export function posixProbeScript(): string {
 }
 
 /** Script for Windows, run through PowerShell. */
-const POWERSHELL_SCRIPT = [
-  "$ProgressPreference = 'SilentlyContinue'",
-  '$os = Get-CimInstance Win32_OperatingSystem',
-  '"hostname=$($env:COMPUTERNAME)"',
-  '"fqdn=$([System.Net.Dns]::GetHostEntry([string]::Empty).HostName)"',
-  '"user=$($env:USERNAME)"',
-  '"os=$($os.Caption)"',
-  '"osVersion=$($os.Version)"',
-  '"kernel=$([System.Environment]::OSVersion.VersionString)"',
-  '"arch=$($env:PROCESSOR_ARCHITECTURE)"',
-  '"cpuCount=$($env:NUMBER_OF_PROCESSORS)"',
-  '"memoryKb=$([int]($os.TotalVisibleMemorySize))"',
-  '"uptimeSeconds=$([int]((Get-Date) - $os.LastBootUpTime).TotalSeconds)"',
-  '"timezone=$([System.TimeZoneInfo]::Local.Id)"',
-  '"shell=Windows PowerShell"',
-  '"ips=$(($([System.Net.Dns]::GetHostAddresses($env:COMPUTERNAME) | Where-Object { $_.AddressFamily -eq "InterNetwork" } | ForEach-Object { $_.IPAddressToString })) -join ",")"',
-].join('; ');
+const POWERSHELL_SCRIPT = String.raw`
+$ProgressPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
+function Read-ProbeField($key, [scriptblock]$read) {
+  try {
+    $value = & $read
+    if ($null -ne $value -and "$value" -ne '') { "$key=$value" }
+  } catch {
+    $reason = 'unavailable'
+    if ($_.CategoryInfo.Category -eq 'PermissionDenied' -or $_.Exception -is [System.UnauthorizedAccessException]) { $reason = 'permission-denied' }
+    if ($key -eq 'memoryKb') { $key = 'memoryMb'; if ($systemReason -eq 'permission-denied') { $reason = $systemReason } }
+    "unavailable.$key=$reason"
+  }
+}
+$system = $null
+$systemReason = 'unavailable'
+try { $system = Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 3 } catch {
+  if ($_.CategoryInfo.Category -eq 'PermissionDenied') { $systemReason = 'permission-denied' }
+  try { $system = Get-WmiObject Win32_OperatingSystem } catch {}
+}
+Read-ProbeField 'hostname' { [Environment]::MachineName }
+Read-ProbeField 'fqdn' {
+  $network = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
+  if ($network.DomainName) { "$($network.HostName).$($network.DomainName)" } else {
+    $name = [Net.Dns]::GetHostEntry([string]::Empty).HostName
+    if ($name.Contains('.')) { $name }
+  }
+}
+Read-ProbeField 'user' { [Environment]::UserName }
+Read-ProbeField 'os' {
+  if ($system.Caption) { $system.Caption } else {
+    try { (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').ProductName } catch { 'Microsoft Windows' }
+  }
+}
+Read-ProbeField 'osVersion' { if ($system.Version) { $system.Version } else { [Environment]::OSVersion.Version.ToString() } }
+Read-ProbeField 'kernel' { [Environment]::OSVersion.VersionString }
+Read-ProbeField 'arch' { if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE } }
+Read-ProbeField 'cpuCount' { [Environment]::ProcessorCount }
+Read-ProbeField 'memoryKb' {
+  if ($system.TotalVisibleMemorySize) { [long]$system.TotalVisibleMemorySize } else {
+    try {
+      Add-Type -AssemblyName Microsoft.VisualBasic
+      [long]((New-Object Microsoft.VisualBasic.Devices.ComputerInfo).TotalPhysicalMemory / 1024)
+    } catch { throw }
+  }
+}
+Read-ProbeField 'uptimeSeconds' {
+  if ($system.LastBootUpTime) {
+    $boot = $system.LastBootUpTime
+    if ($boot -isnot [datetime]) { $boot = [Management.ManagementDateTimeConverter]::ToDateTime($boot) }
+    [long]((Get-Date) - $boot).TotalSeconds
+  } elseif ([Environment]::TickCount64 -gt 0) { [long]([Environment]::TickCount64 / 1000) }
+}
+Read-ProbeField 'timezone' { [TimeZoneInfo]::Local.Id }
+Read-ProbeField 'shell' { (Get-Process -Id $PID).Path }
+Read-ProbeField 'ips' {
+  $addresses = [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() |
+    Where-Object { $_.OperationalStatus -eq 'Up' -and $_.NetworkInterfaceType -ne 'Loopback' } |
+    ForEach-Object { $_.GetIPProperties().UnicastAddresses } |
+    ForEach-Object { $_.Address.IPAddressToString } | Sort-Object -Unique
+  $addresses -join ','
+}
+`.trim();
 
 export function windowsProbeScript(): string {
   return POWERSHELL_SCRIPT;
@@ -87,21 +135,30 @@ export function parseProbeOutput(text: string): OsInfo {
     const value = line.slice(index + 1).trim();
     if (!value) continue;
 
+    if (key.startsWith('unavailable.')) {
+      const field = (key.slice(12) === 'memoryKb' ? 'memoryMb' : key.slice(12)) as OsInfoField;
+      if (OS_INFO_FIELDS.includes(field) && ['unavailable', 'permission-denied', 'external-terminal', 'no-address'].includes(value)) {
+        (info.unavailable ??= {})[field] = value as OsInfoUnavailable;
+      }
+      continue;
+    }
     if (key === 'ips') {
-      info.ips = value
+      info.ips = [...new Set(value
         .split(',')
         .map((item) => item.trim())
-        .filter((item) => item.length > 0 && item !== '127.0.0.1' && item !== '::1');
+        .filter((item) => item.length > 0 && !/^127\./.test(item) && item !== '::1'))];
       continue;
     }
     if (key === 'memoryKb') {
-      const parsed = Number.parseInt(value, 10);
+      const parsed = Number(value);
       if (Number.isFinite(parsed) && parsed > 0) memoryKb = parsed;
       continue;
     }
     if (key === 'uptimeSeconds' || key === 'cpuCount') {
-      const parsed = Number.parseInt(value, 10);
-      if (Number.isFinite(parsed)) (info as Record<string, unknown>)[key] = parsed;
+      const parsed = Number(value);
+      if (Number.isFinite(parsed) && parsed >= 0 && (key !== 'cpuCount' || Number.isInteger(parsed) && parsed > 0)) {
+        (info as Record<string, unknown>)[key] = Math.floor(parsed);
+      }
       continue;
     }
     if (STRING_FIELDS.has(key) && !(key in info)) {
@@ -111,7 +168,7 @@ export function parseProbeOutput(text: string): OsInfo {
 
   if (memoryKb) info.memoryMb = Math.round(memoryKb / 1024);
   info.probedAt = Date.now();
-  return info;
+  return withAvailability(info);
 }
 
 export function probeLooksValid(info: OsInfo): boolean {

@@ -4,6 +4,7 @@ import type { ExecResult, PlatformOs, SessionKind, SessionSpecLocal, SessionSpec
 import { withWorkingDirectory } from './types';
 import type { BackendHandlers, ExecOptions, SessionBackend } from './types';
 import { encodePowerShellCommand } from '../metadata/probe';
+import { probeLocalWindowsInfo } from '../metadata/local-windows';
 
 export interface LaunchPlan {
   kind: SessionKind;
@@ -126,6 +127,10 @@ export async function startLocalSession(
     exec(command, options) {
       return runOutOfBand(plan, command, options);
     },
+    ...(process.platform === 'win32' && plan.kind === 'local' &&
+      /(?:^|[\\/])(?:pwsh|powershell|cmd|wt|windowsterminal|nu)(?:\.exe)?$/i.test(plan.file)
+      ? { probe: () => probeLocalWindowsInfo(plan.file) }
+      : {}),
     /**
      * A plain TCP connection opened from this machine.
      *
@@ -157,7 +162,8 @@ function resolveExecShell(plan: LaunchPlan, command: string, options?: ExecOptio
   const shell = plan.kind === 'wsl' ? 'posix' : requested;
   if (shell === 'powershell') {
     return {
-      file: 'powershell.exe',
+      file: /(?:^|[\\/])(?:pwsh|powershell)(?:\.exe)?$/i.test(plan.file)
+        ? plan.file : process.platform === 'win32' ? 'powershell.exe' : 'pwsh',
       args: ['-NoProfile', '-NonInteractive', '-EncodedCommand', encodePowerShellCommand(command)],
     };
   }
@@ -169,8 +175,8 @@ function resolveExecShell(plan: LaunchPlan, command: string, options?: ExecOptio
   }
   if (process.platform === 'win32') {
     return {
-      file: 'powershell.exe',
-      args: ['-NoProfile', '-NonInteractive', '-EncodedCommand', encodePowerShellCommand(command)],
+      file: plan.posix ? plan.file : 'sh.exe',
+      args: ['-lc', command],
     };
   }
   return { file: '/bin/sh', args: ['-lc', command] };

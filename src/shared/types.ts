@@ -154,6 +154,11 @@ export interface SessionEndpoint {
   chain: SessionHop[];
 }
 
+export type OsInfoField = 'hostname' | 'fqdn' | 'os' | 'osVersion' | 'kernel' | 'arch' |
+  'user' | 'shell' | 'uptimeSeconds' | 'ips' | 'cpuCount' | 'memoryMb' | 'timezone';
+
+export type OsInfoUnavailable = 'unavailable' | 'permission-denied' | 'external-terminal' | 'no-address';
+
 export interface OsInfo {
   hostname?: string;
   fqdn?: string;
@@ -170,6 +175,8 @@ export interface OsInfo {
   timezone?: string;
   probedAt?: number;
   probeError?: string;
+  /** Reasons for fields the latest probe could not read; never invented values. */
+  unavailable?: Partial<Record<OsInfoField, OsInfoUnavailable>>;
 }
 
 export interface SessionMetadata {
@@ -186,8 +193,8 @@ export interface ProbeState {
   running?: boolean;
   lastAt?: number;
   lastError?: string;
-  /** `exec-channel` for ssh, `child` for local/wsl, `shell` for a probe typed into the shell. */
-  channel?: 'exec-channel' | 'child' | 'shell';
+  /** Native OS APIs, a side channel, or a probe in the current shell. */
+  channel?: 'native' | 'exec-channel' | 'child' | 'shell';
 }
 
 export interface SessionInfo {

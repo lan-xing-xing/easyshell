@@ -446,7 +446,9 @@ export class NestedDetector {
     for (const match of titleText.matchAll(OSC_TITLE)) {
       const content = (match[1] ?? '').trim();
       if (!content) continue;
-      const parsed = /^(?:([\w.\\-]+)@)?([\w.-]+)[:\s]/.exec(content);
+      // A drive path or application title is not a host identity. Require the
+      // account@host shape emitted by shells, including domain accounts.
+      const parsed = /^([\w.\\-]+)@([\w.-]+)(?=[:\s]|$)/.exec(content);
       if (!parsed) continue;
       const username = parsed[1];
       const host = parsed[2];

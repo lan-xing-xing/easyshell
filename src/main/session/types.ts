@@ -1,7 +1,7 @@
 import type { Duplex } from 'node:stream';
 import type { SFTPWrapper } from 'ssh2';
 import type { PortForwardFailure } from '../../shared/port-forwards';
-import type { ExecResult, SessionKind } from '../../shared/types';
+import type { ExecResult, OsInfo, SessionKind } from '../../shared/types';
 
 export type ExecShell = 'posix' | 'powershell' | 'cmd';
 
@@ -48,6 +48,8 @@ export interface SessionBackend {
   kill(): void;
   /** Runs a command out of band: child process for local/WSL, exec channel for SSH. */
   exec(command: string, options?: ExecOptions): Promise<ExecResult>;
+  /** Host facts for the initial local Windows session, independent of its shell. */
+  probe?(): Promise<OsInfo>;
   /**
    * A file channel multiplexed over the same connection, so the file sheet
    * costs no second login and inherits the session's credentials.

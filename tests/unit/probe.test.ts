@@ -54,4 +54,18 @@ describe('parseProbeOutput', () => {
     expect(probeLooksValid(parseProbeOutput('hostname=h'))).toBe(true);
     expect(probeLooksValid(parseProbeOutput('nothing here'))).toBe(false);
   });
+
+  it('distinguishes missing, denied and available fields without fabricating zeros', () => {
+    const info = parseProbeOutput('hostname=win-box\nmemoryKb=\ncpuCount=0\nuptimeSeconds=-1\nunavailable.memoryMb=permission-denied');
+    expect(info.cpuCount).toBeUndefined();
+    expect(info.memoryMb).toBeUndefined();
+    expect(info.uptimeSeconds).toBeUndefined();
+    expect(info.unavailable).toMatchObject({ cpuCount: 'unavailable', memoryMb: 'permission-denied', uptimeSeconds: 'unavailable' });
+    expect(info.unavailable?.hostname).toBeUndefined();
+    expect(parseProbeOutput('unavailable.memoryMb=permission-denied\nmemoryKb=1048576').unavailable?.memoryMb).toBeUndefined();
+  });
+
+  it('keeps IPv6 and removes duplicate and loopback addresses', () => {
+    expect(parseProbeOutput('ips=127.0.0.2,::1,10.0.0.5,10.0.0.5,2001:db8::5').ips).toEqual(['10.0.0.5', '2001:db8::5']);
+  });
 });

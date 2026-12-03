@@ -15,6 +15,7 @@ import type {
 import type { PortForwardFailure } from '../../shared/port-forwards';
 import { NestedDetector } from '../metadata/nested';
 import { BANNER_HINT, LOGIN_SIGNATURE, distroName, parseLoginBanner } from '../metadata/banner';
+import { readHostPlatform } from '../metadata/platform';
 import {
   adoptAddress,
   adoptPrompt,
@@ -1128,14 +1129,14 @@ export class SessionManager {
           ...endpoint,
           // WSL sessions know their distribution from the spec; everywhere else
           // it comes from what the probe or the login banner read about the host.
-          distribution: endpoint.distribution ?? distroName(os.os),
+          distribution: endpoint.distribution ?? (readHostPlatform(os)?.linux ? distroName(os.os) : undefined),
           chain: endpoint.chain.map((hop) => ({
             ...hop,
             access: hop.access ? { ...hop.access } : undefined,
-            identity: hop.identity ? { ...hop.identity, ips: hop.identity.ips?.slice() } : undefined,
+            identity: hop.identity ? { ...hop.identity, ips: hop.identity.ips?.slice(), unavailable: { ...hop.identity.unavailable } } : undefined,
           })),
         },
-        os: { ...os },
+        os: { ...os, ips: os.ips?.slice(), unavailable: { ...os.unavailable } },
         extra: { ...runtime.info.metadata.extra },
       },
       probe: { ...runtime.info.probe },
@@ -2032,6 +2033,24 @@ export class SessionManager {
     }
 
     if (!this.needsShellProbe(runtime)) {
+      if (runtime.info.kind === 'local' && this.options.platform === 'win32' && backend.probe) {
+        const info = await backend.probe();
+        if (!isCurrent() || runtime.candidate || this.needsShellProbe(runtime)) return;
+        if (!probeLooksValid(info)) {
+          this.probeFailed(runtime, 'native system APIs returned no usable data');
+          return;
+        }
+        // Local OS APIs are authoritative; a title like C:\\Users is not.
+        if (hop) {
+          hop.identity = undefined;
+          hop.hostname = undefined;
+        }
+        runtime.info.metadata.os = info;
+        runtime.info.probe.channel = 'native';
+        this.updateEndpointFromProbe(runtime);
+        this.probeSucceeded(runtime);
+        return;
+      }
       let error = 'probe returned no usable data';
       for (const shell of this.probeAttempts(runtime)) {
         const result = await backend.exec(shell === 'posix' ? posixProbeScript() : windowsProbeScript(), {
@@ -2045,7 +2064,7 @@ export class SessionManager {
           continue;
         }
         // A gateway can send exec requests to a different machine than the PTY.
-        if (hop?.identity && (
+        if (runtime.info.kind === 'ssh' && hop?.identity && (
           (hop.identity.hostname && info.hostname && !namesAgree(hop.identity.hostname, info.hostname)) ||
           (hop.identity.user && info.user && hop.identity.user !== info.user)
         )) {
