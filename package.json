@@ -1,6 +1,6 @@
 {
   "name": "easyshell",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Minimal cross-platform terminal: local shells, WSL, SSH, bastion friendly, agent ready.",
   "main": "./out/main/index.js",
   "license": "MIT",
