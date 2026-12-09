@@ -12,11 +12,13 @@ import {
 } from '@shared/profiles';
 import type { SshProfileIssue } from '@shared/profiles';
 import type { ConnectionTestResult, HostKeyPolicy, SshProfile } from '@shared/types';
+import { createDefaultRemoteProxy, normalizeRemoteProxy } from '@shared/proxy';
 import { useT } from '../i18n';
 import { Field, NumberInput, Segmented, Select, TextInput } from './Fields';
 import { IconCheck, IconClose, IconEye, IconEyeOff, IconFolder } from './Icons';
 import { LoginCommandsEditor } from './LoginCommandsEditor';
 import { PortForwardEditor } from './PortForwardEditor';
+import { RemoteProxyEditor, resolveRemoteProxy } from './RemoteProxyEditor';
 import { normalizePortForwards } from '@shared/port-forwards';
 
 type AuthMode = 'password' | 'key' | 'agent';
@@ -114,6 +116,9 @@ export function ConnectionEditor({
       port: normalizePort(draft.port, defaultPort),
       portForwards: normalizePortForwards(draft.portForwards),
       loginCommands: normalizeLoginCommands(draft.loginCommands),
+      // The block keeps its numbers while the switch is off, so turning the
+      // tunnel back on is one click; `enabled` is what the session obeys.
+      remoteProxy: resolveRemoteProxy(draft.remoteProxy),
       updatedAt: Date.now(),
     };
     onPersist(upsertSshProfile(profiles, saved));
@@ -362,6 +367,11 @@ export function ConnectionEditor({
               />
             </Field>
           </section>
+
+          <RemoteProxyEditor
+            value={draft.remoteProxy}
+            onChange={(remoteProxy) => patch({ remoteProxy })}
+          />
 
           <PortForwardEditor
             value={draft.portForwards}

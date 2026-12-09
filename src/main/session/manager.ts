@@ -5,6 +5,7 @@ import type {
   ExecResult,
   PlatformOs,
   ProbeState,
+  RemoteProxyState,
   SessionEvent,
   SessionHop,
   SessionInfo,
@@ -13,9 +14,10 @@ import type {
   Settings,
 } from '../../shared/types';
 import type { PortForwardFailure } from '../../shared/port-forwards';
+import { normalizeRemoteProxy, proxyEnvCommand, resolveProxyShell } from '../../shared/proxy';
 import { NestedDetector } from '../metadata/nested';
 import { BANNER_HINT, LOGIN_SIGNATURE, distroName, parseLoginBanner } from '../metadata/banner';
-import { readHostPlatform } from '../metadata/platform';
+import { isWindowsHost, readHostPlatform } from '../metadata/platform';
 import {
   adoptAddress,
   adoptPrompt,
@@ -343,6 +345,8 @@ export class SessionManager {
     const rows = 24;
     const title = spec.title ?? this.defaultTitle(spec);
     const chain: SessionHop[] = [this.initialHop(spec)];
+    /** The egress tunnel the shell will be told about, once it is up. */
+    const proxyConfig = spec.kind === 'ssh' ? (normalizeRemoteProxy(spec.remoteProxy) ?? null) : null;
 
     const info: SessionInfo = {
       id,
@@ -494,6 +498,36 @@ export class SessionManager {
             params: { rule: failure.rule, detail: failure.detail },
           },
         }),
+      /**
+       * The egress tunnel is on: tell the tab, and put the proxy variables in
+       * front of everything else the login will type.
+       *
+       * The queue is flushed once the shell paints its prompt, so leading with
+       * the variables is what makes the user's own `loginCommands` — and the
+       * command they type by hand — run through the tunnel from the first line.
+       */
+      onProxyState: (state: RemoteProxyState) => {
+        runtime.info.remoteProxy = state;
+        if (state.state === 'on' && state.remotePort && proxyConfig?.injectEnv) {
+          // The syntax follows the *remote* shell, not the client's operating
+          // system: a Windows machine here can perfectly well be logging into a
+          // Linux server that wants `export`.
+          const windows = runtime.info.metadata.os ? isWindowsHost(runtime.info.metadata.os) : false;
+          const shell = resolveProxyShell(proxyConfig.shell, windows);
+          runtime.loginCommandsPending.unshift(proxyEnvCommand(state.remotePort, shell));
+        }
+        if (state.state === 'failed') {
+          this.options.emit({
+            type: 'notice',
+            notice: {
+              level: 'warn',
+              key: 'notice.proxyFailed',
+              params: { detail: state.detail ?? '' },
+            },
+          });
+        }
+        this.emitUpdate(runtime);
+      },
     };
 
     this.runtimes.set(id, runtime);

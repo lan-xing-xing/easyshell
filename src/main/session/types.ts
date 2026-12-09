@@ -1,7 +1,7 @@
 import type { Duplex } from 'node:stream';
 import type { SFTPWrapper } from 'ssh2';
 import type { PortForwardFailure } from '../../shared/port-forwards';
-import type { ExecResult, OsInfo, SessionKind } from '../../shared/types';
+import type { ExecResult, OsInfo, RemoteProxyState, SessionKind } from '../../shared/types';
 
 export type ExecShell = 'posix' | 'powershell' | 'cmd';
 
@@ -37,6 +37,14 @@ export interface BackendHandlers {
    * connection error would paint a working tab red.
    */
   onForwardError(failure: PortForwardFailure): void;
+  /**
+   * The egress tunnel (this machine's network lent to the host) changed state.
+   *
+   * Separate from both status and `onForwardError` because it is neither: the
+   * shell is unaffected by it, and the manager has work to do with it — queue
+   * the proxy variables for the shell, keep the tab's state in step.
+   */
+  onProxyState?(state: RemoteProxyState): void;
 }
 
 export interface SessionBackend {

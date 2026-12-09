@@ -8,6 +8,7 @@
 
 import type { HostKeyPolicy, SessionSpec, SshHostFacts, SshProfile } from './types';
 import { normalizePortForwards, validatePortForwards } from './port-forwards';
+import { normalizeRemoteProxy } from './proxy';
 
 export const DEFAULT_SSH_PORT = 22;
 
@@ -76,6 +77,7 @@ export function createSshProfile(partial: Partial<SshProfile> = {}): SshProfile 
     hostKeyPolicy: partial.hostKeyPolicy,
     portForwards: normalizePortForwards(partial.portForwards),
     loginCommands: normalizeLoginCommands(partial.loginCommands),
+    remoteProxy: normalizeRemoteProxy(partial.remoteProxy),
     detected: normalizeHostFacts(partial.detected),
     createdAt: partial.createdAt ?? now,
     updatedAt: partial.updatedAt ?? now,
@@ -157,6 +159,7 @@ export function buildSshSpecFromProfile(
     kind: 'ssh',
     portForwards: normalizePortForwards(profile.portForwards),
     loginCommands: normalizeLoginCommands(profile.loginCommands),
+    remoteProxy: normalizeRemoteProxy(profile.remoteProxy),
     target: {
       host: profile.host,
       port: normalizePort(profile.port),

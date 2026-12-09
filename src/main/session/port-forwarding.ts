@@ -58,6 +58,25 @@ export class SshPortForwarding {
     }
   }
 
+  /**
+   * Adds one more rule after `start()`.
+   *
+   * The egress tunnel needs this: its remote port is only known once the local
+   * proxy is listening, long after the constructor took the user's rules. A rule
+   * that fails is removed again, so traffic is never matched against a listener
+   * that is not on the far side.
+   */
+  async attach(rule: SshPortForward): Promise<void> {
+    if (this.closed) throw new Error('SSH connection closed');
+    try {
+      await this.startRule(rule);
+    } catch (error) {
+      const at = this.remoteRules.indexOf(rule);
+      if (at >= 0) this.remoteRules.splice(at, 1);
+      throw error as Error;
+    }
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;

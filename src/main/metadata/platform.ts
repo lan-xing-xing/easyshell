@@ -26,6 +26,19 @@ const LINUX_WORDS =
 const OTHER_WORDS =
   /windows|darwin|mac ?os|freebsd|openbsd|netbsd|dragonfly|solaris|sunos|\baix\b|haiku|android/i;
 
+/**
+ * True when the facts name a Windows host.
+ *
+ * Kept apart from `readHostPlatform`, which answers the Linux question: a host
+ * that is definitively not Linux may still be macOS, BSD, or Windows, and only
+ * the last one wants PowerShell syntax.
+ */
+export function isWindowsHost(os: OsInfo): boolean {
+  return /\bwindows\b|\bwin32\b|\bwin64\b|\bwinrm\b/i.test(
+    `${os.os ?? ''} ${os.kernel ?? ''} ${os.shell ?? ''}`,
+  );
+}
+
 export function readHostPlatform(os: OsInfo): HostPlatform | null {
   const name = (os.os ?? '').trim();
   const kernel = (os.kernel ?? '').trim();

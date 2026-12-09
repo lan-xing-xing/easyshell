@@ -221,6 +221,20 @@ export function SessionInfoPanel({
                 mono
               />
               <InfoRow label={t('sessionInfo.origin')} value={originLabel(session.origin, t)} />
+              {session.remoteProxy ? (
+                <InfoRow
+                  label={t('sessionInfo.proxy')}
+                  value={
+                    session.remoteProxy.state === 'on'
+                      ? t('sessionInfo.proxyOn', {
+                          local: session.remoteProxy.localPort ?? 0,
+                          remote: session.remoteProxy.remotePort ?? 0,
+                        })
+                      : t(`sessionInfo.proxy.${session.remoteProxy.state}`)
+                  }
+                  mono
+                />
+              ) : null}
               <InfoRow
                 label={t('sessionInfo.clients')}
                 value={

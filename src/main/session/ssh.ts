@@ -4,6 +4,8 @@ import { Client } from 'ssh2';
 import type { ClientChannel, ConnectConfig, SFTPWrapper } from 'ssh2';
 import type { Duplex } from 'node:stream';
 import type { ExecResult, SessionSpecSsh, Settings } from '../../shared/types';
+import { PROXY_PORT_ATTEMPTS, normalizeRemoteProxy } from '../../shared/proxy';
+import { LocalProxyServer } from '../proxy/server';
 import { KnownHostsStore } from './known-hosts';
 import { SshPortForwarding } from './port-forwarding';
 import { withWorkingDirectory } from './types';
@@ -81,10 +83,56 @@ function buildConnectConfig(options: SshConnectOptions): ConnectConfig {
   return config;
 }
 
+/**
+ * The remote listener of the egress tunnel: the port the user asked for first,
+ * then a few spares.
+ *
+ * A port that is already taken on the far side — by another session, or by a
+ * forwarding rule the user wrote — fails the same way a refused forward does, so
+ * trying again is the only way to tell them apart.
+ */
+export async function attachProxyTunnel(
+  forwarding: SshPortForwarding,
+  localPort: number,
+  preferred: number,
+): Promise<number> {
+  const candidates: number[] = preferred > 0 ? [preferred] : [];
+  for (let attempt = 0; attempt < PROXY_PORT_ATTEMPTS; attempt += 1) {
+    candidates.push(20_000 + Math.floor(Math.random() * 10_000));
+  }
+
+  let lastError: Error = new Error('Could not open the proxy tunnel');
+  for (const port of candidates) {
+    try {
+      await forwarding.attach({
+        mode: 'remote',
+        bindHost: '127.0.0.1',
+        bindPort: port,
+        targetHost: '127.0.0.1',
+        targetPort: localPort,
+      });
+      return port;
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error(String(error));
+    }
+  }
+  throw lastError;
+}
+
 export function startSshSession(options: SshSessionOptions): Promise<SessionBackend> {
   const { handlers, cols, rows, spec } = options;
   const client = new Client();
   const forwarding = new SshPortForwarding(client, spec.portForwards, handlers.onForwardError);
+  /**
+   * The built-in proxy lives exactly as long as the tunnel that needs it: it is
+   * started when the login is up, and stopped by `finish` whichever way the tab
+   * ends. Nothing is left listening after a session is gone.
+   */
+  const proxyConfig = normalizeRemoteProxy(spec.remoteProxy) ?? null;
+  const proxyServer =
+    proxyConfig?.enabled === true
+      ? new LocalProxyServer({ upstream: proxyConfig.upstream })
+      : null;
   let stream: ClientChannel | null = null;
   let finished = false;
   let ready = false;
@@ -93,6 +141,7 @@ export function startSshSession(options: SshSessionOptions): Promise<SessionBack
     if (finished) return;
     finished = true;
     forwarding.close();
+    proxyServer?.stop();
     handlers.onExit(code, error);
   };
 
@@ -107,6 +156,7 @@ export function startSshSession(options: SshSessionOptions): Promise<SessionBack
     },
     kill() {
       forwarding.close();
+      proxyServer?.stop();
       try {
         stream?.close();
       } catch {
@@ -178,6 +228,32 @@ export function startSshSession(options: SshSessionOptions): Promise<SessionBack
           rule: '',
           detail: error instanceof Error ? error.message : String(error),
         });
+      }
+      // The egress tunnel comes up before the shell, so the proxy variables are
+      // queued before the prompt: a shell that opened first would already have
+      // missed them, and the user's first command would run without the tunnel.
+      if (proxyServer && proxyConfig) {
+        handlers.onProxyState?.({ state: 'starting' });
+        try {
+          // A fixed local port can be taken by another session; falling back to
+          // an ephemeral one keeps the switch working instead of failing the
+          // tunnel over a number the user only set once.
+          let localPort: number;
+          try {
+            localPort = await proxyServer.start(proxyConfig.localPort);
+          } catch (error) {
+            if (proxyConfig.localPort === 0) throw error;
+            localPort = await proxyServer.start(0);
+          }
+          const remotePort = await attachProxyTunnel(forwarding, localPort, proxyConfig.remotePort);
+          handlers.onProxyState?.({ state: 'on', localPort, remotePort });
+        } catch (error) {
+          proxyServer.stop();
+          handlers.onProxyState?.({
+            state: 'failed',
+            detail: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
       if (finished) return;
       client.shell({ term: 'xterm-256color', cols, rows }, (error, channel) => {
