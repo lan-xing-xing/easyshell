@@ -2,8 +2,8 @@ import { useState } from 'react';
 import type { OsInfo, OsInfoField, SessionHop, SessionInfo, SessionOrigin } from '@shared/types';
 import { useT } from '../i18n';
 import type { TFn } from '../i18n';
-import { formatDateTime, formatMemory, formatPort, formatUptime } from '../lib/format';
-import { accessNotApplicable, distributionNotApplicable, missingMetadataKey } from '../lib/metadata';
+import { formatDateTime, formatMemory, formatPort, splitUptime } from '../lib/format';
+import { accessNotApplicable, distributionNotApplicable, missingMetadataKey, probeReasonText } from '../lib/metadata';
 import { IconCopy, IconRefresh, IconTerminal } from './Icons';
 import { InfoGroup, InfoRow } from './InfoRows';
 import { LoadingSkeleton, Spinner } from './Loading';
@@ -94,7 +94,7 @@ function ChainHop({
             <InfoRow label={t('sessionInfo.accessMethod')} value={t(`sessionInfo.method.${access?.method ?? 'unknown'}`)} />
             {access ? <InfoRow label={t('sessionInfo.origin')} value={t(`sessionInfo.via.${access.via}`)} /> : null}
             {access?.host ? <InfoRow label={t('sessionInfo.accessHost')} value={access.host} mono /> : null}
-            {access?.port ? <InfoRow label={t('sessionInfo.accessPort')} value={formatPort(access.port)} mono /> : null}
+            {access?.port || access?.method === 'ssh' ? <InfoRow label={t('sessionInfo.accessPort')} value={formatPort(access.port)} emptyText={t('sessionInfo.missing.not-observed')} mono /> : null}
             {access?.username ? <InfoRow label={t('sessionInfo.accessUser')} value={access.username} mono /> : null}
             {access?.distribution ? <InfoRow label={t('sessionInfo.distribution')} value={access.distribution} /> : null}
           </dl>
@@ -189,6 +189,15 @@ export function SessionInfoPanel({
   const missingAccess = t(accessNotApplicable(session) ? 'sessionInfo.missing.not-applicable' : 'sessionInfo.missing.not-observed');
   const noDistribution = t(distributionNotApplicable(os) ? 'sessionInfo.missing.not-applicable' : missingMetadataKey(os, 'os', probing));
 
+  // Days are copy, the clock is not: "3 天 04:05:06" and "3d 04:05:06" are the
+  // same fact in two languages.
+  const uptime = splitUptime(os.uptimeSeconds);
+  const uptimeText = uptime
+    ? uptime.days > 0
+      ? t('sessionInfo.uptimeDays', { days: uptime.days, clock: uptime.clock })
+      : uptime.clock
+    : null;
+
   return (
     <>
       <div className="info-chips" role="tablist" aria-label={t('sessionInfo.title')}>
@@ -275,11 +284,11 @@ export function SessionInfoPanel({
               <MetadataRow field="ips" info={os} value={os.ips?.join(', ')} probing={probing} mono />
               <MetadataRow field="cpuCount" label="cpu" info={os} value={os.cpuCount ? String(os.cpuCount) : null} probing={probing} mono />
               <MetadataRow field="memoryMb" label="memory" info={os} value={formatMemory(os.memoryMb)} probing={probing} mono />
-              <MetadataRow field="uptimeSeconds" label="uptime" info={os} value={formatUptime(os.uptimeSeconds)} probing={probing} mono />
+              <MetadataRow field="uptimeSeconds" label="uptime" info={os} value={uptimeText} probing={probing} mono />
               <MetadataRow field="timezone" info={os} probing={probing} />
               <InfoRow label={t('sessionInfo.probedAt')} value={formatDateTime(os.probedAt)} emptyText={t('sessionInfo.missing.not-probed')} mono />
               <InfoRow label={t('sessionInfo.probeChannel')} value={session.probe.channel ? t(`sessionInfo.channel.${session.probe.channel}`) : undefined} emptyText={t('sessionInfo.missing.not-probed')} />
-              {os.probeError ? <InfoRow label={t('sessionInfo.probeError')} value={os.probeError} tone="danger" /> : null}
+              {os.probeError ? <InfoRow label={t('sessionInfo.probeError')} value={probeReasonText(os.probeError, t)} tone="danger" /> : null}
             </InfoGroup>
           ) : <LoadingSkeleton rows={14} />
         ) : null}
@@ -303,7 +312,7 @@ export function SessionInfoPanel({
                 <p>{t(current?.access?.method === 'local' ? 'sessionInfo.chainLocalHint' : 'sessionInfo.chainHint')}</p>
               </div>
             ) : null}
-            {session.probe.lastError ? <p className="chain-hint" role="status">{session.probe.lastError}</p> : null}
+            {session.probe.lastError ? <p className="chain-hint" role="status">{probeReasonText(session.probe.lastError, t)}</p> : null}
           </div>
         ) : null}
 

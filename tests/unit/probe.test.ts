@@ -44,6 +44,12 @@ describe('parseProbeOutput', () => {
     expect(info.user).toBe('alice');
   });
 
+  it('reads ConPTY colours, erase-line and row-positioning sequences as display controls', () => {
+    const info = parseProbeOutput('\x1b[38;5;9mhostname=first\r\x1b[m\n\x1b[38;5;9muser=root\r\x1b[m\n' +
+      '\x1b[38;5;9mcpuCount=4\x1b[K\r\n\x1b[22;1HmemoryKb=2097152\x1b[K\r\n');
+    expect(info).toMatchObject({ hostname: 'first', user: 'root', cpuCount: 4, memoryMb: 2048 });
+  });
+
   it('ignores unusable numbers', () => {
     const info = parseProbeOutput('hostname=h\ncpuCount=many\nuptimeSeconds=');
     expect(info.cpuCount).toBeUndefined();

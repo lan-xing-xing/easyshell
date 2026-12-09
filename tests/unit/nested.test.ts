@@ -18,6 +18,17 @@ describe('parseSshTarget', () => {
 });
 
 describe('analyseCommandLine', () => {
+  it.each([
+    'ssh.exe -p 2200 root@192.0.2.3',
+    'SSH.EXE -p 2200 root@192.0.2.3',
+    'C:\\Windows\\System32\\OpenSSH\\ssh.exe -p 2200 root@192.0.2.3',
+    '& "C:\\Program Files\\OpenSSH\\ssh.exe" -p 2200 root@192.0.2.3',
+    '/usr/bin/ssh -p 2200 root@192.0.2.3',
+  ])('recognises the SSH executable in %s', (command) => {
+    expect(analyseCommandLine(command)).toMatchObject({ type: 'push', hop: {
+      access: { method: 'ssh', host: '192.0.2.3', username: 'root', port: 2200 },
+    } });
+  });
   it('ignores terminal control sequences glued to the typed line', () => {
     expect(stripInputNoise('\u001b[I')).toBe('');
     expect(stripInputNoise('\u001b[Issh root@198.18.0.9')).toBe('ssh root@198.18.0.9');
@@ -127,6 +138,68 @@ describe('parseEscalation', () => {
 });
 
 describe('NestedDetector', () => {
+  it.each(['root@first:~# ', '[root@first ~]$ ', 'PS C:\\Users\\alice> ', 'C:\\Users\\alice> '])(
+    'reads a recalled command from its edited echo after %s', (prompt) => {
+      const detector = new NestedDetector();
+      detector.feedOutput(prompt);
+      detector.feedInput('\x1b[A');
+      detector.feedOutput('\x1b[32mssh -p 2200 root@192.0.2.203\x1b[0m');
+      detector.feedInput('\x7f\x7f\x7f3');
+      detector.feedOutput('\b\b\b3\x1b[K');
+      expect(detector.feedInput('\r')).toEqual([]);
+      expect(detector.feedOutput('\r\nLast login: Monday\r\nroot@second:~# ')).toContainEqual(expect.objectContaining({ type: 'push', hop: expect.objectContaining({
+        access: { method: 'ssh', via: 'command', host: '192.0.2.3', username: 'root', port: 2200 },
+      }) }));
+      expect(detector.feedOutput('\r\nroot@second:~# ')).not.toContainEqual(expect.objectContaining({ type: 'push' }));
+    },
+  );
+
+  it('reads an SSH echo arriving after Enter but ignores unsubmitted or ordinary output', () => {
+    const detector = new NestedDetector();
+    detector.feedOutput('root@first:~# ');
+    expect(detector.feedOutput('ssh root@192.0.2.3')).toEqual([]);
+    detector.feedInput('\x1b[A\r');
+    detector.feedOutput('\r\nroot@second:~# ');
+    detector.feedInput('\x1b[A\r');
+    expect(detector.feedOutput('ssh -p 2222 bob@192.0.2.4\r\nLast login: today\r\n')).toContainEqual(expect.objectContaining({
+      type: 'push', hop: expect.objectContaining({ host: '192.0.2.4', username: 'bob', port: 2222 }),
+    }));
+    detector.feedInput('\x1b[A\r');
+    expect(detector.feedOutput('documentation\r\nroot@other:~# ssh root@bad\r\n')).toEqual([]);
+  });
+
+  it('discards echo recovery after cancellation and never reuses a stale command', () => {
+    const detector = new NestedDetector();
+    detector.feedOutput('root@first:~# ssh root@192.0.2.203');
+    detector.feedInput('\x1b[A\x03');
+    detector.feedOutput('^C\r\nroot@first:~# ');
+    expect(detector.feedInput('\x1b[A\r')).toEqual([]);
+    expect(detector.feedOutput('\r\nssh root@bad\r\n')).toEqual([]);
+  });
+
+  it('reads history edits which ConPTY paints with absolute cursor positioning', () => {
+    const detector = new NestedDetector();
+    detector.feedOutput('\r\nroot@first:~#\x1b[1C');
+    detector.feedInput('\x1b[A');
+    detector.feedOutput('\rroot@first:~# ssh -p 2222 root@192.0.2.203\x1b[K');
+    detector.feedInput('\x7f\x7f\x7f3');
+    detector.feedOutput('\x1b[?25l\x1b[24;40H3  \x1b[24;41H\x1b[?25h');
+    expect(detector.feedInput('\r')).toEqual([]);
+    expect(detector.feedOutput('\r\n')).toContainEqual(expect.objectContaining({
+      type: 'push', hop: expect.objectContaining({ host: '192.0.2.3', port: 2222 }),
+    }));
+  });
+
+  it('waits for delayed edits instead of adopting the previous history destination', () => {
+    const detector = new NestedDetector();
+    detector.feedOutput('root@first:~# ');
+    detector.feedInput('\x1b[A');
+    detector.feedOutput('ssh root@192.0.2.203');
+    expect(detector.feedInput('\x7f\x7f\x7f3\r')).toEqual([]);
+    expect(detector.feedOutput('\b\b\b3\x1b[K\r\n')).toContainEqual(expect.objectContaining({
+      type: 'push', hop: expect.objectContaining({ host: '192.0.2.3' }),
+    }));
+  });
   it('emits one push per completed typed line', () => {
     const detector = new NestedDetector(true);
     // The line arrives in two chunks: the address is split mid-octet.

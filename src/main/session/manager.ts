@@ -44,6 +44,7 @@ import {
   looksLikePromptTail,
   sessionEndOutput,
   promptIdentity,
+  passwordPromptTarget,
   promptOnScreen,
   stripAnsi,
 } from './injection';
@@ -52,6 +53,7 @@ import { startSshSession } from './ssh';
 import type { KnownHostsStore } from './known-hosts';
 import { withWorkingDirectory } from './types';
 import { CredentialDesk } from './credentials';
+import { TerminalInputActivity } from './terminal-input';
 import type { SshCredential } from '../../shared/types';
 import type { ExecOptions, SessionBackend } from './types';
 
@@ -259,6 +261,7 @@ interface Runtime {
   probeRun: { controller: AbortController; promise: Promise<void> } | null;
   /** Keys the user typed on the current line and has not submitted yet. */
   pendingInput: string;
+  inputActivity: TerminalInputActivity;
   /** Invalidates work scheduled against an earlier state of the input line. */
   inputVersion: number;
   /** Startup output stops being authoritative after an interactive command. */
@@ -428,6 +431,7 @@ export class SessionManager {
       escalation: null,
       credential,
       pendingInput: '',
+      inputActivity: new TerminalInputActivity(),
       inputVersion: 0,
       hasSubmittedCommand: false,
       awaitingLineBreak: false,
@@ -475,7 +479,7 @@ export class SessionManager {
           this.flushLoginCommands(runtime);
           // ConPTY can swallow the first prompt when the renderer fits the pane
           // right after spawn. A resize wiggle forces a repaint (SIGWINCH).
-          this.nudgeRepaint(runtime, 600);
+          this.nudgeRepaint(runtime, 600, true);
           this.scheduleProbe(runtime, 1200);
         }
         this.emitUpdate(runtime);
@@ -564,6 +568,11 @@ export class SessionManager {
   write(id: string, data: string): void {
     const runtime = this.runtimes.get(id);
     if (!runtime || runtime.closed || !data) return;
+    const input = runtime.inputActivity.userInput(data);
+    if (!input) {
+      runtime.backend?.write(data);
+      return;
+    }
     runtime.info.lastActivityAt = nowMs();
     runtime.inputVersion += 1;
     runtime.promptAfterCommand = '';
@@ -571,19 +580,19 @@ export class SessionManager {
     this.cancelCwdRefresh(runtime);
     // What is on the user's line right now. The shell probe must never type on
     // top of it, and this is how the probe knows.
-    const submitted = Math.max(data.lastIndexOf('\r'), data.lastIndexOf('\n'));
+    const submitted = Math.max(input.lastIndexOf('\r'), input.lastIndexOf('\n'));
     if (submitted >= 0) runtime.hasSubmittedCommand = true;
-    if (submitted >= 0) runtime.pendingInput = data.slice(submitted + 1).slice(-256);
-    else if (data.includes('\x03')) runtime.pendingInput = '';
-    else runtime.pendingInput = `${runtime.pendingInput}${data}`.slice(-256);
+    if (submitted >= 0) runtime.pendingInput = input.slice(submitted + 1).slice(-256);
+    else if (input.includes('\x03')) runtime.pendingInput = '';
+    else runtime.pendingInput = `${runtime.pendingInput}${input}`.slice(-256);
     // A password typed at a prompt is the same keystrokes as any other line: the
     // desk sees them before the shell does and decides what they were.
-    runtime.credential.onInput(data);
+    runtime.credential.onInput(input);
     // Read the typed line first, whatever else is going on: a probe in flight
     // lasts a second or two, and a nested login typed in that window is still a
     // nested login. Dropping it here is what turns a whole hop into a guess.
     if (this.options.getSettings().probe.nestedDetection) {
-      const signals = runtime.detector.feedInput(data);
+      const signals = runtime.detector.feedInput(input);
       if (signals.length > 0) this.applySignals(runtime, signals);
     }
 
@@ -597,7 +606,7 @@ export class SessionManager {
     }
     // Invalidate after finishing the drain: it may restore the previous prompt.
     // No amount of silence after Enter can make that old prompt current again.
-    if (submitted >= 0 || /[\x03\x04]/.test(data)) {
+    if (submitted >= 0 || /[\x03\x04]/.test(input)) {
       runtime.tailText = '';
       runtime.oscScan = '';
       runtime.awaitingLineBreak = submitted >= 0;
@@ -822,9 +831,25 @@ export class SessionManager {
 
   /** Why a command cannot be typed into this shell, or `undefined` when it can. */
   private shellRefusal(runtime: Runtime): string | undefined {
-    if (!runtime.backend?.posixShell) return 'its shell is not a POSIX shell, so no line can be typed into it';
+    if (!this.currentShellIsPosix(runtime)) return 'its shell is not a POSIX shell, so no line can be typed into it';
     if (runtime.altScreen) return 'a full-screen program is running in it';
     return undefined;
+  }
+
+  /** The PTY transport stays Windows even when SSH has opened a POSIX shell. */
+  private currentShellIsPosix(runtime: Runtime): boolean {
+    const chain = runtime.info.metadata.endpoint.chain;
+    const current = chain.at(-1);
+    const info = current?.identity ?? runtime.info.metadata.os;
+    if (/windows|powershell|pwsh|cmd\.exe/i.test(`${info.os ?? ''} ${info.kernel ?? ''} ${info.shell ?? ''}`)) return false;
+    if (runtime.backend?.posixShell) return true;
+    if (chain.length <= 1) return false;
+    if (readHostPlatform(info)?.linux || /darwin|bsd|sunos|aix/i.test(`${info.os ?? ''} ${info.kernel ?? ''}`) ||
+        current?.access?.method === 'wsl' || /(?:^|\/)(?:ba|z|da|k)?sh$/.test(info.shell ?? '')) return true;
+    // Confirmed remote prompts also cover hosts without a MOTD, including
+    // minimal PS1 values. Windows prompts end in >.
+    const prompt = promptOnScreen(runtime.tailText);
+    return /[$#%]\s*$/.test(prompt) && (!!promptIdentity(prompt) || /^[$#%]$/.test(prompt));
   }
 
   /** Brings a terminal to the front, for callers outside the renderer. */
@@ -862,7 +887,7 @@ export class SessionManager {
     if (options.signal?.aborted) {
       return { code: null, stdout: '', stderr: 'interrupted', timedOut: false };
     }
-    if (!runtime.backend?.posixShell) {
+    if (!this.currentShellIsPosix(runtime)) {
       return { code: null, stdout: '', stderr: 'shell injection is only supported for POSIX shells', timedOut: false };
     }
     if (!options.visible && (runtime.visibleShellWaiters || (runtime.injection && !options.waitForProbeDrain))) {
@@ -964,7 +989,7 @@ export class SessionManager {
     await this.refreshProbe(runtime);
     if (runtime.closed) return null;
     if (runtime.info.metadata.endpoint.chain.at(-1) !== hop) {
-      return { ...runtime.info.metadata, os: { ...runtime.info.metadata.os, probeError: 'terminal location changed during the refresh' } };
+      return { ...runtime.info.metadata, os: { ...runtime.info.metadata.os, probeError: 'sessionInfo.reason.locationChanged' } };
     }
     return this.snapshot(runtime).metadata;
   }
@@ -1218,6 +1243,7 @@ export class SessionManager {
 
     this.flushCommandOutput(runtime);
     this.appendBuffer(runtime, chunk);
+    runtime.inputActivity.observeOutput(chunk);
     this.options.emit({ type: 'session-output', id: runtime.info.id, data: chunk });
     this.trackTerminalOutput(runtime, chunk);
   }
@@ -1226,6 +1252,11 @@ export class SessionManager {
     if (chunk.includes('\x1b[?1049h')) runtime.altScreen = true;
     if (chunk.includes('\x1b[?1049l')) runtime.altScreen = false;
     runtime.tailText = `${runtime.tailText}${chunk}`.slice(-400);
+    const signals = this.options.getSettings().probe.nestedDetection ? runtime.detector.feedOutput(chunk) : [];
+    // A recalled command's echo can share a packet with the login banner and
+    // prompt. Recover its destination before deciding where that prompt landed.
+    const recovered = signals.filter((signal) => signal.type === 'push');
+    if (!runtime.altScreen && recovered.length > 0) this.applySignals(runtime, recovered);
     // The submitted line's echo (which can itself end in '$' or '#') must end
     // before a prompt can be considered fresh. Bracketed-paste enable also
     // identifies readline returning to its prompt, including with echo off.
@@ -1236,6 +1267,17 @@ export class SessionManager {
     const login = LOGIN_SIGNATURE.exec(loginText);
     if (login && login.index + login[0].length > runtime.loginTail.length) runtime.loginSignalAt = nowMs();
     runtime.loginTail = loginText.slice(-64);
+    if (this.options.getSettings().probe.nestedDetection && !runtime.altScreen && !runtime.candidate) {
+      // History recall and shell completion can hide the submitted command.
+      // OpenSSH still names its destination while asking for authentication.
+      // This remains only a candidate until the remote shell confirms arrival.
+      const target = passwordPromptTarget(runtime.tailText);
+      if (target) this.applySignals(runtime, [{ type: 'push', hop: {
+        access: { method: 'ssh', via: 'observed', ...target },
+        ...target, label: `${target.username}@${target.host}`,
+        detectedBy: 'prompt', confidence: 'medium', at: nowMs(),
+      } }]);
+    }
     const readsPrompt = !runtime.awaitingLineBreak && !runtime.altScreen;
     const prompt = readsPrompt ? promptIdentity(runtime.tailText) : null;
     if (readsPrompt) this.trackPrompt(runtime, prompt);
@@ -1247,10 +1289,8 @@ export class SessionManager {
     // so the addresses the banner reports land on the hop they describe.
     this.collectBanner(runtime, chunk);
 
-    if (this.options.getSettings().probe.nestedDetection) {
-      const signals = runtime.detector.feedOutput(chunk);
-      if (signals.length > 0) this.applySignals(runtime, signals, prompt);
-    }
+    const observations = signals.filter((signal) => signal.type !== 'push');
+    if (observations.length > 0) this.applySignals(runtime, observations, prompt);
     this.scheduleCwdRefresh(runtime);
     this.wakeShellWaiters(runtime);
   }
@@ -1856,6 +1896,11 @@ export class SessionManager {
   private trackPrompt(runtime: Runtime, identity: ReturnType<typeof promptIdentity>): void {
     if (!identity) {
       const candidate = runtime.candidate;
+      if (candidate && /^(?:PS\s+)?[a-z]:[\\/][^>\r\n]*>\s*$/i.test(promptOnScreen(runtime.tailText))) {
+        this.dropCandidate(runtime);
+        runtime.credential.onAttemptFailed();
+        return;
+      }
       if (candidate && !candidate.sameHost && this.recentLogin(runtime) &&
           /^[$#%>]$/.test(promptOnScreen(runtime.tailText))) {
         const banner = runtime.bannerText;
@@ -1883,7 +1928,9 @@ export class SessionManager {
       return;
     }
 
-    if (firstPrompt && chain.length === 1 && (runtime.info.kind !== 'ssh' || !runtime.hasSubmittedCommand)) {
+    const localWindowsLogin = runtime.info.kind === 'local' && !runtime.backend?.posixShell && runtime.hasSubmittedCommand;
+    if (firstPrompt && chain.length === 1 && !localWindowsLogin &&
+        (runtime.info.kind !== 'ssh' || !runtime.hasSubmittedCommand)) {
       if (runtime.candidate) {
         this.applyPromptIdentity(runtime, identity.username, identity.hostname);
       } else {
@@ -1973,7 +2020,7 @@ export class SessionManager {
     // may come from an alias, a recalled SSH command, or a login whose prompt
     // has not arrived yet, even when nested detection is disabled. Keep the
     // text for a confirmed nested hop, but never apply it to the initial hop.
-    if (runtime.info.kind === 'ssh' && runtime.info.metadata.endpoint.chain.length === 1 &&
+    if ((runtime.info.kind === 'ssh' || !runtime.backend?.posixShell) && runtime.info.metadata.endpoint.chain.length === 1 &&
         runtime.hasSubmittedCommand) return;
     // Until the login lands, its MOTD belongs to the candidate, not the parent.
     if (runtime.candidate) return;
@@ -2058,11 +2105,11 @@ export class SessionManager {
   ): Promise<void> {
     const backend = runtime.backend;
     if (!backend || runtime.info.status !== 'connected') {
-      this.probeFailed(runtime, 'the terminal is not connected');
+      this.probeFailed(runtime, 'sessionInfo.reason.notConnected');
       return;
     }
     if (runtime.candidate) {
-      this.probeFailed(runtime, 'the SSH login has not returned to a confirmed shell prompt');
+      this.probeFailed(runtime, 'sessionInfo.reason.loginPending');
       return;
     }
 
@@ -2071,7 +2118,7 @@ export class SessionManager {
         const info = await backend.probe();
         if (!isCurrent() || runtime.candidate || this.needsShellProbe(runtime)) return;
         if (!probeLooksValid(info)) {
-          this.probeFailed(runtime, 'native system APIs returned no usable data');
+          this.probeFailed(runtime, 'sessionInfo.reason.noNativeData');
           return;
         }
         // Local OS APIs are authoritative; a title like C:\\Users is not.
@@ -2085,7 +2132,7 @@ export class SessionManager {
         this.probeSucceeded(runtime);
         return;
       }
-      let error = 'probe returned no usable data';
+      let error = 'sessionInfo.reason.noProbeData';
       for (const shell of this.probeAttempts(runtime)) {
         const result = await backend.exec(shell === 'posix' ? posixProbeScript() : windowsProbeScript(), {
           shell, timeoutMs: 15_000, signal,
@@ -2112,13 +2159,13 @@ export class SessionManager {
         return;
       }
       if (!this.needsShellProbe(runtime)) {
-        this.probeFailed(runtime, runtime.candidate ? 'the SSH login is still in progress' : error);
+        this.probeFailed(runtime, runtime.candidate ? 'sessionInfo.reason.loginInProgress' : error);
         return;
       }
     }
 
-    if (!backend.posixShell || runtime.candidate) {
-      this.probeFailed(runtime, 'the current shell cannot be probed yet');
+    if (!this.currentShellIsPosix(runtime) || runtime.candidate) {
+      this.probeFailed(runtime, 'sessionInfo.reason.shellNotProbed');
       return;
     }
     const result = await this.execViaShell(runtime.info.id, posixProbeScript(), 8000, {
@@ -2126,12 +2173,12 @@ export class SessionManager {
     });
     if (!isCurrent()) return;
     if (runtime.candidate) {
-      this.probeFailed(runtime, 'the terminal changed while the probe was running');
+      this.probeFailed(runtime, 'sessionInfo.reason.terminalChanged');
       return;
     }
     const info = parseProbeOutput(result.stdout);
     if (result.timedOut || result.code !== 0 || !probeLooksValid(info)) {
-      this.probeFailed(runtime, result.stderr || 'the shell probe returned no usable data');
+      this.probeFailed(runtime, result.stderr || 'sessionInfo.reason.noProbeData');
       return;
     }
     runtime.info.metadata.os = { ...info };
@@ -2171,9 +2218,12 @@ export class SessionManager {
   }
 
   /** Forces a full repaint of the terminal, which re-draws the shell prompt. */
-  private nudgeRepaint(runtime: Runtime, delayMs: number): void {
+  private nudgeRepaint(runtime: Runtime, delayMs: number, startup = false): void {
     setTimeout(() => {
-      if (runtime.closed) return;
+      // This is only for a missing startup prompt. Resizing after the user has
+      // started SSH can replay a whole ConPTY screen, including hidden probes.
+      if (runtime.closed || (startup && (runtime.hasSubmittedCommand || runtime.pendingInput || runtime.injection ||
+          looksLikePromptTail(runtime.tailText)))) return;
       const { cols, rows } = runtime.info;
       try {
         runtime.backend?.resize(Math.max(2, cols - 1), rows);

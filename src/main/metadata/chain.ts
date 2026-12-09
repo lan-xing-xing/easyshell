@@ -153,7 +153,9 @@ export function commitHop(
   // A machine dialed by name is reached at that name; one dialed by address got
   // the name it calls itself next to the address, never instead of it.
   const host = candidate.host ?? (sameHost ? parent?.host : undefined) ?? evidence.hostname;
-  const port = candidate.port ?? (sameHost ? parent?.port : undefined) ?? SSH_DEFAULT_PORT;
+  // An authentication prompt names the SSH destination, but exposes no port.
+  const port = candidate.port ?? (sameHost ? parent?.port : undefined) ??
+    (candidate.access?.via === 'observed' ? undefined : SSH_DEFAULT_PORT);
   const name = hostname ?? host;
   const hop: SessionHop = {
     ...candidate,

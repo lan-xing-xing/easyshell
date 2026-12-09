@@ -323,8 +323,96 @@ function readEscape(chunk: string, at: number): { sequence: string; length: numb
   return { sequence: chunk.slice(at, index), length: index - at };
 }
 
+/** Read the visible command after a recognised shell prompt, never banner text. */
+function commandAfterPrompt(line: string): string | undefined {
+  const prefix = /^(?:(?:PS\s+)?[a-z]:[\\/][^>\r\n]*>|[[(]?[\w.\\-]+@[\w.-]+(?:[:\s][^$#%>]*?)?[)\]]?[$#%>]|[$#%])\s*/i.exec(line);
+  return prefix ? line.slice(prefix[0].length) : undefined;
+}
+
+/** A bounded echo of one line, used only when history/completion hid the input. */
+class EchoLine {
+  private text = '';
+  private cursor = 0;
+  private valid = true;
+  private pending = '';
+  private row: number | undefined;
+
+  command(): string | undefined {
+    return this.valid ? commandAfterPrompt(this.text) : undefined;
+  }
+
+  reset(): void {
+    this.text = '';
+    this.cursor = 0;
+    this.valid = true;
+    this.pending = '';
+    this.row = undefined;
+  }
+
+  feed(chunk: string, onLine: (command?: string) => void): void {
+    const text = this.pending + chunk;
+    this.pending = '';
+    for (let index = 0; index < text.length; index += 1) {
+      const key = text[index]!;
+      if (key === '\x1b') {
+        const { sequence, length } = readEscape(text, index);
+        const csi = sequence.startsWith('\x1b[');
+        const osc = sequence.startsWith('\x1b]');
+        if (sequence.length === 1 || (csi && !/[\x40-\x7e]$/.test(sequence.slice(2))) ||
+            (osc && !/(?:\x07|\x1b\\)$/.test(sequence))) {
+          this.pending = text.slice(index, index + 4096);
+          break;
+        }
+        index += length - 1;
+        if (osc || /^(?:\x1b\[[0-9;?]*[mhl]|\x1b[=>])$/.test(sequence)) continue;
+        const position = /^\x1b\[(\d*)(?:;(\d*))?[Hf]$/.exec(sequence);
+        if (position) {
+          const row = Number(position[1]) || 1;
+          const column = Math.min(4096, Number(position[2]) || 1);
+          if (column === 1 || (this.row !== undefined && this.row !== row)) {
+            onLine(this.command());
+            this.reset();
+          }
+          this.row = row;
+          this.cursor = column - 1;
+          continue;
+        }
+        const control = /^\x1b\[(\d*)([CDGK])$/.exec(sequence);
+        if (control) {
+          const count = Math.min(4096, Number(control[1]) || 1);
+          if (control[2] === 'C') this.cursor = Math.min(4096, this.cursor + count);
+          if (control[2] === 'D') this.cursor = Math.max(0, this.cursor - count);
+          if (control[2] === 'G') this.cursor = count - 1;
+          if (control[2] === 'K') {
+            if (!control[1] || control[1] === '0') this.text = this.text.slice(0, this.cursor);
+            else if (control[1] === '2') this.text = '';
+            else this.valid = false;
+          }
+        } else {
+          // A full-screen redraw or vertical cursor move cannot safely be
+          // interpreted as one command line. Wait for the next line instead.
+          this.valid = false;
+        }
+        continue;
+      }
+      if (key === '\n') {
+        onLine(this.command());
+        this.reset();
+      } else if (key === '\r') this.cursor = 0;
+      else if (key === '\b') this.cursor = Math.max(0, this.cursor - 1);
+      else if (key === '\x07') continue;
+      else if (key >= ' ' && this.cursor < 4096) {
+        this.text = this.text.padEnd(this.cursor, ' ').slice(0, this.cursor) + key + this.text.slice(this.cursor + 1);
+        this.cursor += 1;
+      } else this.valid = false;
+    }
+  }
+}
+
 export class NestedDetector {
   private line = new CommandLine();
+  private echo = new EchoLine();
+  private awaitingEcho = false;
   /** Output not read yet: the tail of the last chunk, kept for split lines. */
   private pending = '';
   private titleTail = '';
@@ -358,6 +446,8 @@ export class NestedDetector {
         case '\x03':
           // Ctrl-C: the shell throws the line away, and so does the app.
           this.line.reset();
+          this.awaitingEcho = false;
+          this.echo.reset();
           signals.push({ type: 'cancelled', reason: 'interrupted' });
           continue;
         case '\x04':
@@ -412,6 +502,9 @@ export class NestedDetector {
     const doubtful = this.line.isDoubtful;
     const line = this.line.value;
     this.line.reset();
+    this.awaitingEcho = doubtful;
+    // Enter can overtake the echo of the last edit. Wait for the shell to
+    // finish painting the submitted line before reading its destination.
     if (doubtful) return;
     // Every submitted line is a statement about the next password prompt, and
     // the one it replaces must not survive: a `sudo -i` from two commands ago
@@ -436,6 +529,12 @@ export class NestedDetector {
   feedOutput(chunk: string, now = Date.now()): NestedSignal[] {
     if (!this.enabled) return [];
     const signals: NestedSignal[] = [];
+    this.echo.feed(chunk, (command) => {
+      if (!this.awaitingEcho) return;
+      this.awaitingEcho = false;
+      const recovered = command ? analyseCommandLine(command, now) : null;
+      if (recovered?.type === 'push') signals.push(recovered);
+    });
 
     const titleText = this.titleTail + chunk;
     const titleStart = titleText.lastIndexOf('\x1b]');
@@ -533,6 +632,8 @@ export class NestedDetector {
 
   reset(): void {
     this.line.reset();
+    this.echo.reset();
+    this.awaitingEcho = false;
     this.pending = '';
     this.titleTail = '';
     this.leftHop();
@@ -733,14 +834,15 @@ export function analyseCommandLine(rawLine: string, now = Date.now()): NestedSig
     return { type: 'pop', origin: 'typed', reason: 'exit' };
   }
 
-  const sshLike = /^(?:(?:command|exec)\s+)?(ssh|mosh)\s+(.+)$/.exec(command);
-  if (sshLike) {
-    const target = parseSshTarget(sshLike[2] ?? '');
+  const invocation = /^(?:(?:command|exec)\s+|&\s*)?(?:"([^"]+)"|'([^']+)'|(\S+))\s+(.+)$/.exec(command);
+  const executable = (invocation?.[1] ?? invocation?.[2] ?? invocation?.[3] ?? '').split(/[\\/]/).at(-1)?.replace(/\.exe$/i, '').toLowerCase();
+  if (invocation && (executable === 'ssh' || executable === 'mosh')) {
+    const target = parseSshTarget(invocation[4] ?? '');
     if (!target) return null;
     return {
       type: 'push',
       hop: {
-        access: { method: sshLike[1] === 'mosh' ? 'mosh' : 'ssh', via: 'command', ...target, port: target.port ?? SSH_DEFAULT_PORT },
+        access: { method: executable === 'mosh' ? 'mosh' : 'ssh', via: 'command', ...target, port: target.port ?? SSH_DEFAULT_PORT },
         label: target.username ? `${target.username}@${target.host}` : target.host,
         host: target.host,
         username: target.username,

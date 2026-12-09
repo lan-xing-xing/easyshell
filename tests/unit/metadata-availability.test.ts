@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { accessNotApplicable, distributionNotApplicable, missingMetadataKey } from '../../src/renderer/src/lib/metadata';
-import { formatUptime } from '../../src/renderer/src/lib/format';
+import { accessNotApplicable, distributionNotApplicable, missingMetadataKey, probeReasonText } from '../../src/renderer/src/lib/metadata';
+import { splitUptime } from '../../src/renderer/src/lib/format';
 import type { SessionInfo } from '../../src/shared/types';
 
 describe('metadata availability messages', () => {
@@ -24,10 +24,17 @@ describe('metadata availability messages', () => {
     expect(accessNotApplicable(session)).toBe(false);
   });
 
-  it('formats uptime as a duration and preserves zero', () => {
-    expect(formatUptime(0)).toBe('00:00:00');
-    expect(formatUptime(90061)).toBe('1d 01:01:01');
-    expect(formatUptime(-1)).toBeNull();
-    expect(formatUptime()).toBeNull();
+  it('splits uptime into days and a clock, and preserves zero', () => {
+    expect(splitUptime(0)).toEqual({ days: 0, clock: '00:00:00' });
+    expect(splitUptime(90061)).toEqual({ days: 1, clock: '01:01:01' });
+    expect(splitUptime(-1)).toBeNull();
+    expect(splitUptime()).toBeNull();
+  });
+
+  it('translates a reason we produced and leaves the machine’s own words alone', () => {
+    const t = (key: string) => (key === 'sessionInfo.reason.shellNotProbed' ? 'Shell not probed' : key);
+    expect(probeReasonText('sessionInfo.reason.shellNotProbed', t)).toBe('Shell not probed');
+    expect(probeReasonText('/bin/sh: command not found', t)).toBe('/bin/sh: command not found');
+    expect(probeReasonText(undefined, t)).toBeUndefined();
   });
 });
