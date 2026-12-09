@@ -1,4 +1,5 @@
 import { upsertCredential } from '@shared/credentials';
+import { keepBothName } from '@shared/file-names';
 import { createDefaultSettings } from '@shared/defaults';
 import { resolveLocale, translate } from '@shared/i18n';
 import { createSshProfile } from '@shared/profiles';
@@ -18,6 +19,7 @@ import type {
   ExecResult,
   PluginInfo,
   RevealIdentityResult,
+  SftpConflictDecision,
   SftpEntry,
   SftpEvent,
   SessionEvent,
@@ -482,6 +484,10 @@ const DEMO_TREE: DemoNode = {
             },
             { name: 'notes.md', size: 3_412 },
             { name: 'deploy.sh', size: 2_048 },
+            // The file the demo's upload picker hands over: uploading from the
+            // home directory therefore meets itself, which is how the overwrite
+            // dialog can be looked at without a server to collide with.
+            { name: 'release-notes.pdf', size: 5_120 },
           ],
         },
       ],
@@ -512,6 +518,10 @@ function buildDemoFiles(): Map<string, DemoFile> {
 
 const demoFiles = buildDemoFiles();
 const DEMO_HOME = '/home/demo';
+
+/** Questions the demo's overwrite dialog is waiting on, and rows it stopped. */
+const mockConflicts = new Map<string, (decision: SftpConflictDecision) => void>();
+const canceled = new Set<string>();
 
 function demoParent(path: string): string | null {
   if (path === '/' || path === '') return null;
@@ -1256,9 +1266,53 @@ export function createMockBridge(): EasyShellBridge {
     },
 
     async sftpUpload(sessionId: string, destDir: string, localPaths: string[]) {
+      const report = { copied: 0, skipped: 0, renamed: 0, canceled: false };
       for (const localPath of localPaths) {
-        const name = localPath.split(/[\\/]/).filter(Boolean).pop() ?? 'upload';
-        const target = `${destDir.replace(/\/$/, '')}/${name}`;
+        let name = localPath.split(/[\\/]/).filter(Boolean).pop() ?? 'upload';
+        const dir = destDir.replace(/\/$/, '');
+        let target = `${dir}/${name}`;
+
+        // The demo makes the same question the real sheet does, so the dialog
+        // can be looked at without a server to collide with.
+        if (demoFiles.has(target)) {
+          const requestId = `mock-conflict-${Date.now()}`;
+          const existing = demoFiles.get(target);
+          emitSftp(state, {
+            type: 'sftp-conflict',
+            conflict: {
+              requestId,
+              sessionId,
+              targetDir: destDir,
+              items: [
+                {
+                  name,
+                  path: target,
+                  localSize: 2048,
+                  remoteSize: existing?.size ?? 0,
+                  remoteModifiedAt: existing?.modifiedAt ?? null,
+                },
+              ],
+            },
+          });
+          const decision = await new Promise<SftpConflictDecision>((resolve) => {
+            mockConflicts.set(requestId, resolve);
+          });
+          if (decision === 'cancel') {
+            report.canceled = true;
+            return report;
+          }
+          if (decision === 'skip') {
+            report.skipped += 1;
+            continue;
+          }
+          if (decision === 'keep-both') {
+            const taken = new Set(demoEntries(dir).map((entry) => entry.name));
+            name = keepBothName(name, taken);
+            target = `${dir}/${name}`;
+            report.renamed += 1;
+          }
+        }
+
         const total = 2048;
         const transfer = {
           id: `sftp-up-${Date.now()}-${name}`,
@@ -1268,16 +1322,39 @@ export function createMockBridge(): EasyShellBridge {
           target,
           bytes: 0,
           total,
-          done: false,
+          state: 'running' as const,
         };
         emitSftp(state, { type: 'sftp-transfer', transfer });
-        demoFiles.set(target, { path: target, dir: false, size: total, modifiedAt: Date.now() });
-        // The demo has no bytes to move: the bar completes a moment later.
-        setTimeout(
-          () => emitSftp(state, { type: 'sftp-transfer', transfer: { ...transfer, bytes: total, done: true } }),
-          220,
-        );
+        // The demo has no bytes to move, but it does take time: a bar that
+        // finishes in the same frame cannot show its cancel button, and the
+        // footer would never be seen in its "transferring" state either.
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        const wasCanceled = canceled.delete(transfer.id);
+        if (!wasCanceled) {
+          demoFiles.set(target, { path: target, dir: false, size: total, modifiedAt: Date.now() });
+        }
+        emitSftp(state, {
+          type: 'sftp-transfer',
+          transfer: { ...transfer, bytes: wasCanceled ? 0 : total, state: wasCanceled ? 'canceled' : 'done' },
+        });
+        if (wasCanceled) {
+          report.canceled = true;
+          return report;
+        }
+        report.copied += 1;
       }
+      return report;
+    },
+
+    async sftpCancelTransfer(_sessionId: string, transferId: string) {
+      canceled.add(transferId);
+    },
+
+    async sftpResolveConflict(requestId: string, decision: SftpConflictDecision) {
+      const resolve = mockConflicts.get(requestId);
+      if (!resolve) return;
+      mockConflicts.delete(requestId);
+      resolve(decision);
     },
 
     async sftpDownload(sessionId: string, paths: string[]) {
@@ -1293,15 +1370,13 @@ export function createMockBridge(): EasyShellBridge {
           target: folder,
           bytes: 0,
           total,
-          done: false,
+          state: 'running' as const,
         };
         emitSftp(state, { type: 'sftp-transfer', transfer });
-        setTimeout(
-          () => emitSftp(state, { type: 'sftp-transfer', transfer: { ...transfer, bytes: total, done: true } }),
-          260,
-        );
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        emitSftp(state, { type: 'sftp-transfer', transfer: { ...transfer, bytes: total, state: 'done' } });
       }
-      return folder;
+      return { dir: folder, copied: paths.length, skipped: 0, renamed: 0, canceled: false };
     },
 
     async sftpPickFiles() {

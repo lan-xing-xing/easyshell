@@ -298,11 +298,57 @@
 
 .sftp-transfer {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 2px 6px;
   color: var(--text-muted);
   font-size: 11px;
+}
+
+/* A canceled row is history, not a failure: it stays legible but recedes. */
+.sftp-transfer[data-state='canceled'] {
+  opacity: 0.55;
+}
+
+.sftp-transfer[data-state='failed'] .sftp-transfer-value {
+  color: var(--danger);
+}
+
+/*
+ * Stop lives at the end of a row that is still moving. It stays faint so two
+ * progress bars do not read as two buttons, and it is the only control here.
+ */
+.sftp-transfer-cancel {
+  /* Row one, last column: the bar spans the row below, so a control after it in
+     the markup would otherwise be wrapped onto a line of its own. */
+  grid-column: 4;
+  grid-row: 1;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-faint);
+  opacity: 0.55;
+  cursor: pointer;
+  transition:
+    opacity var(--dur-press) ease-out,
+    background-color var(--dur-press) ease-out,
+    color var(--dur-press) ease-out;
+}
+
+.sftp-transfer:hover .sftp-transfer-cancel,
+.sftp-transfer-cancel:focus-visible {
+  opacity: 1;
+  color: var(--text);
+}
+
+.sftp-transfer-cancel:hover {
+  background: var(--hover);
+  color: var(--danger);
 }
 
 .sftp-transfer-icon {
@@ -325,6 +371,7 @@
 
 .sftp-transfer-bar {
   grid-column: 1 / -1;
+  grid-row: 2;
   display: block;
   height: 2px;
   border-radius: 999px;
@@ -357,8 +404,55 @@
   color: var(--danger);
 }
 
-.sftp-transfer[data-error='true'] .sftp-transfer-fill {
+.sftp-transfer[data-state='failed'] .sftp-transfer-fill {
   background: var(--danger);
+}
+
+/* --------------------------------------------------------- overwrite dialog */
+
+/* The destination, verbatim: the user compares it with the path bar behind. */
+.conflict-target {
+  font-family: var(--font-mono);
+  word-break: break-all;
+}
+
+.conflict-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 0;
+  padding: 0;
+  max-height: 210px;
+  overflow: auto;
+  list-style: none;
+}
+
+.conflict-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 1px 6px;
+  align-items: center;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.conflict-item > svg {
+  color: var(--warning);
+  grid-row: 1 / span 2;
+}
+
+.conflict-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Every line after the name belongs in the text column, including the date. */
+.conflict-meta {
+  grid-column: 2;
+  color: var(--text-faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 /* ------------------------------------------------------------------ footer */

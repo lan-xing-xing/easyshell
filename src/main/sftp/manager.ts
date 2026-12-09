@@ -13,16 +13,23 @@
 
 import { randomUUID } from 'node:crypto';
 import { promises as fsp, rmSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, join, posix, win32 } from 'node:path';
 import type {
+  FilePathStyle,
   PlatformOs,
   SessionInfo,
+  SftpConflictDecision,
+  SftpConflictItem,
+  SftpConflictRequest,
+  SftpCopyReport,
   SftpEntry,
   SftpEvent,
   SftpListing,
   SftpOrigin,
   SftpTransfer,
+  SftpTransferState,
 } from '../../shared/types';
+import { isTransferTemp, keepBothName } from '../../shared/file-names';
 import type { SessionManager } from '../session/manager';
 import type { ChainChannel } from '../session/chain-channel';
 import {
@@ -61,6 +68,14 @@ export interface SftpManagerOptions {
    * works, it just cannot reach past the host the tab was opened on.
    */
   chain?: ChainChannel;
+  /**
+   * Asks the user what to do about files that are already there.
+   *
+   * A batch asks once, before a single byte is written; `cancel` is the answer
+   * when nobody is listening (closed panel, dead window), because overwriting on
+   * an unanswered question is the one outcome that cannot be undone.
+   */
+  askConflict?: (request: SftpConflictRequest) => Promise<SftpConflictDecision>;
 }
 
 /**
@@ -81,6 +96,8 @@ function messageOf(error: unknown): string {
 export class SftpManager {
   private readonly providers = new Map<string, Promise<FileProvider | null>>();
   private readonly transfers = new Map<string, SftpTransfer>();
+  /** One abort handle per running transfer, so a row's ✕ can stop the bytes. */
+  private readonly aborts = new Map<string, AbortController>();
 
   constructor(private readonly options: SftpManagerOptions) {}
 
@@ -140,7 +157,13 @@ export class SftpManager {
   async list(sessionId: string, path: string, target: FileTarget = 'file'): Promise<SftpListing> {
     const provider = await this.require(sessionId, target);
     const entries = await provider.list(path);
-    return { path, parent: parentPath(provider.style, path), entries };
+    // A half-written upload is this app's own temporary file; showing it would
+    // make a refresh in the middle of a copy look like a stray dotfile.
+    return {
+      path,
+      parent: parentPath(provider.style, path),
+      entries: entries.filter((entry) => !isTransferTemp(entry.name)),
+    };
   }
 
   async mkdir(sessionId: string, path: string): Promise<void> {
@@ -168,11 +191,81 @@ export class SftpManager {
 
   /* ---------------------------------------------------------- transferring */
 
-  async upload(sessionId: string, destDir: string, localPaths: string[]): Promise<void> {
+  /**
+   * Copies local paths into `destDir`, asking once about names that are taken.
+   *
+   * The whole plan is made before the first byte: walking the local tree,
+   * listing the destination directories and comparing names is the only moment
+   * one question can cover the batch. Writes land on a temporary name and are
+   * renamed into place, so a cancelled or failed copy never truncates the file
+   * that was there before.
+   */
+  async upload(
+    sessionId: string,
+    destDir: string,
+    localPaths: string[],
+  ): Promise<SftpCopyReport> {
     const provider = await this.require(sessionId);
-    for (const localPath of localPaths) {
-      await this.copyIn(provider, sessionId, localPath, destDir);
+    const plan = await this.planUpload(provider, destDir, localPaths);
+    const remote = await this.remoteNames(provider, plan.files);
+
+    const conflicts: SftpConflictItem[] = [];
+    for (const file of plan.files) {
+      const entry = remote.get(dirOf(provider.style, file.target))?.get(foldName(provider.style, baseName(provider.style, file.target)));
+      if (!entry) continue;
+      conflicts.push({
+        name: baseName(provider.style, file.target),
+        path: file.target,
+        localSize: file.size,
+        remoteSize: entry.size,
+        remoteModifiedAt: entry.modifiedAt,
+      });
     }
+
+    let decision: SftpConflictDecision = 'overwrite';
+    if (conflicts.length > 0) {
+      decision =
+        (await this.options.askConflict?.({
+          requestId: randomUUID(),
+          sessionId,
+          targetDir: destDir,
+          items: conflicts,
+        })) ?? 'cancel';
+    }
+    if (decision === 'cancel') {
+      return { copied: 0, skipped: 0, renamed: 0, canceled: true };
+    }
+
+    const skip = new Set<string>();
+    const rename = new Map<string, string>();
+    this.decideTargets(provider, plan.files, remote, decision, skip, rename);
+
+    // A folder arrives as a folder; every level is created before its children
+    // so an empty directory is part of the copy too.
+    for (const dir of plan.dirs) await provider.mkdir(dir).catch(() => undefined);
+
+    const report: SftpCopyReport = { copied: 0, skipped: 0, renamed: 0, canceled: false };
+    for (const file of plan.files) {
+      if (skip.has(file.target)) {
+        report.skipped += 1;
+        continue;
+      }
+      const target = rename.get(file.target) ?? file.target;
+      if (!(await this.copyFileIn(provider, sessionId, file, target))) {
+        report.canceled = true;
+        return report;
+      }
+      report.copied += 1;
+      if (rename.has(file.target)) report.renamed += 1;
+    }
+    return report;
+  }
+
+  /** Stops the transfer behind one row; the rest of its batch does not start. */
+  cancel(sessionId: string, transferId: string): void {
+    const transfer = this.transfers.get(transferId);
+    if (!transfer || transfer.sessionId !== sessionId) return;
+    this.aborts.get(transferId)?.abort();
   }
 
   /**
@@ -215,11 +308,21 @@ export class SftpManager {
     }
   }
 
-  async download(sessionId: string, paths: string[], destDir: string): Promise<void> {
+  async download(
+    sessionId: string,
+    paths: string[],
+    destDir: string,
+  ): Promise<SftpCopyReport> {
     const provider = await this.require(sessionId);
+    const report: SftpCopyReport = { copied: 0, skipped: 0, renamed: 0, canceled: false };
     for (const path of paths) {
-      await this.copyOut(provider, sessionId, path, destDir);
+      if (!(await this.copyOut(provider, sessionId, path, destDir))) {
+        report.canceled = true;
+        return report;
+      }
+      report.copied += 1;
     }
+    return report;
   }
 
   /**
@@ -283,6 +386,10 @@ export class SftpManager {
   /* ------------------------------------------------------------- internals */
 
   dispose(): void {
+    // A copy in flight has no tab left to report to; stopping it also stops the
+    // bytes, which is what keeps a half-written temporary file from surviving.
+    for (const controller of this.aborts.values()) controller.abort();
+    this.aborts.clear();
     for (const pending of this.providers.values()) {
       void pending.then((provider) => provider?.dispose()).catch(() => undefined);
     }
@@ -397,32 +504,146 @@ export class SftpManager {
     }
   }
 
-  private async copyIn(
+  /** Every file and directory a batch will write, in the order they go. */
+  private async planUpload(
+    provider: FileProvider,
+    destDir: string,
+    localPaths: string[],
+  ): Promise<UploadPlan> {
+    const dirs = new Set<string>();
+    const files: PlannedFile[] = [];
+
+    const walk = async (localPath: string, dir: string): Promise<void> => {
+      const info = await fsp.stat(localPath);
+      const target = joinPath(provider.style, dir, basename(localPath));
+      if (!info.isDirectory()) {
+        files.push({ localPath, target, size: info.size });
+        return;
+      }
+      if (!dirs.has(target)) dirs.add(target);
+      for (const child of await fsp.readdir(localPath)) {
+        await walk(join(localPath, child), target);
+      }
+    };
+
+    for (const localPath of localPaths) await walk(localPath, destDir);
+    return { dirs: [...dirs], files };
+  }
+
+  /** What the destination directories hold now, one listing per directory. */
+  private async remoteNames(
+    provider: FileProvider,
+    files: readonly PlannedFile[],
+  ): Promise<Map<string, Map<string, SftpEntry>>> {
+    const listings = new Map<string, Map<string, SftpEntry>>();
+    for (const file of files) {
+      const dir = dirOf(provider.style, file.target);
+      if (listings.has(dir)) continue;
+      const entries = await provider.list(dir).catch(() => [] as SftpEntry[]);
+      listings.set(
+        dir,
+        new Map(entries.map((entry) => [foldName(provider.style, entry.name), entry])),
+      );
+    }
+    return listings;
+  }
+
+  /**
+   * Turns the answer into per-file instructions.
+   *
+   * Two different things look the same here and are handled differently: a name
+   * the far side already has follows the user's decision, while two files of
+   * this batch landing on the same name are always separated — one upload
+   * silently overwriting another is not something "overwrite" ever meant.
+   */
+  private decideTargets(
+    provider: FileProvider,
+    files: readonly PlannedFile[],
+    remote: Map<string, Map<string, SftpEntry>>,
+    decision: SftpConflictDecision,
+    skip: Set<string>,
+    rename: Map<string, string>,
+  ): void {
+    const planned = new Map<string, Set<string>>();
+
+    for (const file of files) {
+      const dir = dirOf(provider.style, file.target);
+      const name = baseName(provider.style, file.target);
+      const key = foldName(provider.style, name);
+      const exists = remote.get(dir)?.has(key) ?? false;
+      const reserved = planned.get(dir) ?? new Set<string>();
+      if (!planned.has(dir)) planned.set(dir, reserved);
+
+      if (!exists && !reserved.has(key)) {
+        reserved.add(key);
+        continue;
+      }
+      if (decision === 'skip') {
+        skip.add(file.target);
+        continue;
+      }
+      if (decision === 'overwrite' && exists && !reserved.has(key)) {
+        reserved.add(key);
+        continue;
+      }
+
+      // Keep both: the far side's names and the ones this batch already claimed
+      // are one set, so the numbering never lands on either.
+      const taken = new Set<string>([...(remote.get(dir)?.keys() ?? []), ...reserved]);
+      const chosen = keepBothName(name, taken, provider.style === 'win32');
+      reserved.add(foldName(provider.style, chosen));
+      rename.set(file.target, joinPath(provider.style, dir, chosen));
+    }
+  }
+
+  /**
+   * Writes one planned file, returning false when the user stopped the batch.
+   *
+   * The temporary name is the whole point: the bytes never touch the file the
+   * user already has until they are all there, so "cancel" and "the connection
+   * dropped" leave the destination exactly as it was.
+   */
+  private async copyFileIn(
     provider: FileProvider,
     sessionId: string,
-    localPath: string,
-    destDir: string,
-  ): Promise<void> {
-    const info = await fsp.stat(localPath);
-    const target = joinPath(provider.style, destDir, basename(localPath));
+    file: PlannedFile,
+    target: string,
+  ): Promise<boolean> {
+    const name = baseName(provider.style, file.target);
+    const finalName = baseName(provider.style, target);
+    const controller = new AbortController();
+    const transfer = this.begin(
+      sessionId,
+      'upload',
+      name,
+      target,
+      file.size,
+      finalName === name ? undefined : finalName,
+    );
+    this.aborts.set(transfer.id, controller);
+    const temp = tempPath(provider.style, target);
 
-    if (!info.isDirectory()) {
-      const transfer = this.begin(sessionId, 'upload', basename(localPath), target, info.size);
-      try {
-        await provider.upload(localPath, target, (bytes) => this.report(transfer, bytes));
-        this.settle(transfer);
-      } catch (error) {
-        this.settle(transfer, messageOf(error));
-        throw error;
+    try {
+      await provider.upload(
+        file.localPath,
+        temp,
+        { signal: controller.signal, exclusive: true },
+        (bytes) => this.report(transfer, bytes),
+      );
+      controller.signal.throwIfAborted();
+      await provider.rename(temp, target);
+      this.settle(transfer);
+      return true;
+    } catch (error) {
+      await provider.remove(temp, false).catch(() => undefined);
+      if (controller.signal.aborted) {
+        this.settle(transfer, undefined, 'canceled');
+        return false;
       }
-      return;
-    }
-
-    // A folder arrives as a folder: its own row is created, then every child is
-    // copied into it, so a dropped directory keeps its shape.
-    await provider.mkdir(target).catch(() => undefined);
-    for (const child of await fsp.readdir(localPath)) {
-      await this.copyIn(provider, sessionId, join(localPath, child), target);
+      this.settle(transfer, messageOf(error), 'failed');
+      throw error;
+    } finally {
+      this.aborts.delete(transfer.id);
     }
   }
 
@@ -431,25 +652,46 @@ export class SftpManager {
     sessionId: string,
     sourcePath: string,
     destDir: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const name = this.nameOf(provider, sourcePath);
     const localPath = join(destDir, name);
 
-    if (!(await this.isDirectory(provider, sourcePath))) {
-      const transfer = this.begin(sessionId, 'download', name, destDir, null);
-      try {
-        await provider.download(sourcePath, localPath, (bytes) => this.report(transfer, bytes));
-        this.settle(transfer);
-      } catch (error) {
-        this.settle(transfer, messageOf(error));
-        throw error;
+    if (await this.isDirectory(provider, sourcePath)) {
+      await fsp.mkdir(localPath, { recursive: true });
+      for (const child of await provider.list(sourcePath)) {
+        if (!(await this.copyOut(provider, sessionId, child.path, localPath))) return false;
       }
-      return;
+      return true;
     }
 
-    await fsp.mkdir(localPath, { recursive: true });
-    for (const child of await provider.list(sourcePath)) {
-      await this.copyOut(provider, sessionId, child.path, localPath);
+    const controller = new AbortController();
+    const transfer = this.begin(sessionId, 'download', name, destDir, null);
+    this.aborts.set(transfer.id, controller);
+    // The local file appears only once it is whole; a cancelled download leaves
+    // no half-written entry in the user's folder.
+    const temp = `${localPath}.easyshell-part`;
+
+    try {
+      await provider.download(
+        sourcePath,
+        temp,
+        { signal: controller.signal },
+        (bytes) => this.report(transfer, bytes),
+      );
+      controller.signal.throwIfAborted();
+      await fsp.rename(temp, localPath);
+      this.settle(transfer);
+      return true;
+    } catch (error) {
+      await fsp.rm(temp, { force: true }).catch(() => undefined);
+      if (controller.signal.aborted) {
+        this.settle(transfer, undefined, 'canceled');
+        return false;
+      }
+      this.settle(transfer, messageOf(error), 'failed');
+      throw error;
+    } finally {
+      this.aborts.delete(transfer.id);
     }
   }
 
@@ -459,16 +701,18 @@ export class SftpManager {
     name: string,
     target: string,
     total: number | null,
+    finalName?: string,
   ): SftpTransfer {
     const transfer: SftpTransfer = {
       id: randomUUID(),
       sessionId,
       direction,
       name,
+      ...(finalName ? { finalName } : {}),
       target,
       bytes: 0,
       total,
-      done: false,
+      state: 'running',
     };
     this.transfers.set(transfer.id, transfer);
     this.options.emit({ type: 'sftp-transfer', transfer: { ...transfer } });
@@ -484,15 +728,49 @@ export class SftpManager {
     this.options.emit({ type: 'sftp-transfer', transfer: { ...transfer } });
   }
 
-  private settle(transfer: SftpTransfer, error?: string): void {
+  private settle(transfer: SftpTransfer, error?: string, state: SftpTransferState = 'done'): void {
     progressAt.delete(transfer.id);
-    transfer.done = true;
+    transfer.state = state;
     if (error !== undefined) transfer.error = error;
     this.options.emit({ type: 'sftp-transfer', transfer: { ...transfer } });
     // A finished transfer stays in the map for a moment so a second click on
     // the same row cannot resurrect a stale id, then it is forgotten.
     setTimeout(() => this.transfers.delete(transfer.id), 30_000);
   }
+}
+
+/* ------------------------------------------------------------------ planning */
+
+/** One file a batch will write, with the destination settled before it starts. */
+interface PlannedFile {
+  localPath: string;
+  target: string;
+  size: number;
+}
+
+interface UploadPlan {
+  /** Directories to create, parents before children. */
+  dirs: string[];
+  files: PlannedFile[];
+}
+
+function dirOf(style: FilePathStyle, path: string): string {
+  return style === 'win32' ? win32.dirname(path) : posix.dirname(path);
+}
+
+function baseName(style: FilePathStyle, path: string): string {
+  return style === 'win32' ? win32.basename(path) : posix.basename(path);
+}
+
+/** How the target compares names: Windows folds case, everything else does not. */
+function foldName(style: FilePathStyle, name: string): string {
+  return style === 'win32' ? name.toLowerCase() : name;
+}
+
+/** A name no user ever sees, next to the file it is becoming. */
+function tempPath(style: FilePathStyle, target: string): string {
+  const token = Math.random().toString(36).slice(2, 8);
+  return joinPath(style, dirOf(style, target), `.${baseName(style, target)}.easyshell-${token}.part`);
 }
 
 /** Per-transfer clock for the progress throttle. */

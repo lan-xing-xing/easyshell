@@ -20,6 +20,8 @@ import type {
   SessionSpec,
   SessionSpecSsh,
   Settings,
+  SftpCopyReport,
+  SftpDownloadResult,
   SftpEvent,
   SftpListing,
   SftpOrigin,
@@ -77,8 +79,13 @@ const bridge: EasyShellBridge = {
   sftpRename: (sessionId, from, to) => invoke<void>('sftp:rename', sessionId, from, to),
   sftpRemove: (sessionId, paths) => invoke<void>('sftp:remove', sessionId, paths),
   sftpUpload: (sessionId, destDir, localPaths) =>
-    invoke<void>('sftp:upload', sessionId, destDir, localPaths),
-  sftpDownload: (sessionId, paths) => invoke<string | null>('sftp:download', sessionId, paths),
+    invoke<SftpCopyReport>('sftp:upload', sessionId, destDir, localPaths),
+  sftpCancelTransfer: (sessionId, transferId) =>
+    invoke<void>('sftp:cancel', sessionId, transferId),
+  sftpResolveConflict: (requestId, decision) =>
+    invoke<void>('sftp:conflict', requestId, decision),
+  sftpDownload: (sessionId, paths) =>
+    invoke<SftpDownloadResult>('sftp:download', sessionId, paths),
   sftpPickFiles: () => invoke<string[]>('sftp:pick-files'),
   sftpStage: (sessionId, paths) => invoke<string[]>('sftp:stage', sessionId, paths),
   sftpStartDrag: (paths) => {

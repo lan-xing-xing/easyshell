@@ -43,6 +43,46 @@ export interface SshTarget {
   hostKeyPolicy: HostKeyPolicy;
 }
 
+/**
+ * Letting a host without internet reach it through this machine.
+ *
+ * The app runs a small HTTP proxy on the Mac and asks the SSH server to listen
+ * on `127.0.0.1` and hand every connection back over the session that is already
+ * open. The remote shell is then told about that port with the usual `http_proxy`
+ * variables, so tools that read them start working without a second login and
+ * without the server itself being able to reach anything.
+ */
+export interface RemoteProxySettings {
+  enabled: boolean;
+  /** Where the built-in proxy listens on this machine; 0 lets the app pick. */
+  localPort: number;
+  /** Where the SSH server listens; 0 lets the app pick, 9999 is the habit. */
+  remotePort: number;
+  /** Upstream the built-in proxy dials, when this machine needs one too (e.g. Clash). */
+  upstream?: string;
+  /** Type the proxy variables into the shell once the login is up. */
+  injectEnv: boolean;
+  /**
+   * The shell on the far side, which decides the syntax of that line: `export`
+   * on Linux/macOS, `$env:` in PowerShell, `set` in cmd. `auto` reads it from
+   * what the session learned about the host, and assumes POSIX when it has not
+   * learned anything yet.
+   */
+  shell: RemoteShell;
+}
+
+/** Where the proxy variables are written. `auto` means "ask the session". */
+export type RemoteShell = 'auto' | 'posix' | 'powershell' | 'cmd';
+
+/** What the tab can say about the tunnel right now. */
+export interface RemoteProxyState {
+  state: 'starting' | 'on' | 'failed';
+  localPort?: number;
+  remotePort?: number;
+  /** Why it failed, for the toast and the chip. */
+  detail?: string;
+}
+
 /** How a session came into existence. Used by the UI and by the audit trail. */
 export type SessionOrigin =
   | { type: 'ui' }
@@ -70,6 +110,8 @@ export interface SessionSpecSsh {
   portForwards?: SshPortForward[];
   /** Commands typed into the shell, in order, once the login is up. */
   loginCommands?: string[];
+  /** The reverse tunnel that lends this machine's network to the host. */
+  remoteProxy?: RemoteProxySettings;
 }
 
 export type SessionSpecBody = SessionSpecLocal | SessionSpecWsl | SessionSpecSsh;
@@ -216,6 +258,8 @@ export interface SessionInfo {
    * file sheet starts here, which is what makes it follow the terminal.
    */
   cwd?: string;
+  /** The reverse proxy tunnel, when this session lends the host its network. */
+  remoteProxy?: RemoteProxyState;
   /** Clients currently attached through the control API. */
   attachedClients: number;
   /** Bytes currently buffered for late attach. */
@@ -274,24 +318,87 @@ export interface SftpOrigin {
   nested: boolean;
 }
 
+/** Where a copy stands: the bar, the toast and the cancel button all read this. */
+export type SftpTransferState = 'running' | 'done' | 'failed' | 'canceled';
+
 export interface SftpTransfer {
   id: string;
   sessionId: string;
   direction: 'upload' | 'download';
   /** File or folder name being copied. */
   name: string;
+  /**
+   * What the file was actually called on the far side when both copies were
+   * kept (`report (1).pdf`). Absent when the name did not change.
+   */
+  finalName?: string;
   /** Destination display path. */
   target: string;
   bytes: number;
   /** `null` while the size is still unknown. */
   total: number | null;
-  done: boolean;
+  state: SftpTransferState;
+  /** Why it failed; only meaningful for `state: 'failed'`. */
   error?: string;
+}
+
+/** One file that is already there, waiting for the user's answer. */
+export interface SftpConflictItem {
+  /** Name in the destination directory. */
+  name: string;
+  /** Full path on the far side. */
+  path: string;
+  localSize: number;
+  remoteSize: number;
+  remoteModifiedAt: number | null;
+}
+
+export type SftpConflictDecision = 'overwrite' | 'keep-both' | 'skip' | 'cancel';
+
+/**
+ * The question a batch upload asks before it writes anything.
+ *
+ * One request covers the whole batch — a folder upload can conflict in a dozen
+ * directories, and a dozen dialogs is not a confirmation, it is a reflex the
+ * user learns to click through.
+ */
+export interface SftpConflictRequest {
+  /** Ties the answer back to the transfer that is waiting for it. */
+  requestId: string;
+  sessionId: string;
+  /** Root of the upload, for the dialog's subtitle. */
+  targetDir: string;
+  items: SftpConflictItem[];
 }
 
 export type SftpEvent =
   | { type: 'sftp-transfer'; transfer: SftpTransfer }
-  | { type: 'sftp-notice'; notice: NoticePayload };
+  | { type: 'sftp-notice'; notice: NoticePayload }
+  | { type: 'sftp-conflict'; conflict: SftpConflictRequest };
+
+/**
+ * What a batch copy actually did.
+ *
+ * A copy can end many ways now — cancelled at the question, every file skipped,
+ * some renamed — so the caller cannot assume "the promise resolved" means
+ * "everything arrived". The sheet turns these counts into the one toast it shows.
+ */
+export interface SftpCopyReport {
+  /** Entries written. */
+  copied: number;
+  /** Entries left alone because the destination already had the name. */
+  skipped: number;
+  /** Entries written under a new name because both copies were kept. */
+  renamed: number;
+  /** True when the batch stopped early, whether at the question or mid-copy. */
+  canceled: boolean;
+}
+
+/** Where a download went, and how much of the batch survived. */
+export interface SftpDownloadResult extends SftpCopyReport {
+  /** null when the folder dialog was dismissed. */
+  dir: string | null;
+}
 
 /* ----------------------------------------------------------------- settings */
 
@@ -375,6 +482,8 @@ export interface SshProfile {
   portForwards?: SshPortForward[];
   /** Commands typed into the shell, in order, right after the login. */
   loginCommands?: string[];
+  /** Lends this machine's network to the host through the session's own tunnel. */
+  remoteProxy?: RemoteProxySettings;
 
   /**
    * What the last session on this machine reported about itself.
@@ -922,12 +1031,16 @@ export interface EasyShellBridge {
   sftpRename(sessionId: string, from: string, to: string): Promise<void>;
   sftpRemove(sessionId: string, paths: string[]): Promise<void>;
   /** Copies local files or folders into `destDir`; progress arrives as events. */
-  sftpUpload(sessionId: string, destDir: string, localPaths: string[]): Promise<void>;
+  sftpUpload(sessionId: string, destDir: string, localPaths: string[]): Promise<SftpCopyReport>;
+  /** Stops the copy behind one progress row (and the rest of its batch). */
+  sftpCancelTransfer(sessionId: string, transferId: string): Promise<void>;
+  /** Answers the conflict dialog `sftp-conflict` asked for. */
+  sftpResolveConflict(requestId: string, decision: SftpConflictDecision): Promise<void>;
   /**
    * Asks where to put the downloaded entries, then copies them there. Returns
    * the chosen directory, or `null` when the dialog was cancelled.
    */
-  sftpDownload(sessionId: string, paths: string[]): Promise<string | null>;
+  sftpDownload(sessionId: string, paths: string[]): Promise<SftpDownloadResult>;
   /** Native multi-file picker for the upload action; empty when cancelled. */
   sftpPickFiles(): Promise<string[]>;
   /**

@@ -29,6 +29,22 @@ const STAT_POOL = 24;
 
 const execFileAsync = promisify(execFile);
 
+/**
+ * How a copy is allowed to behave.
+ *
+ * `exclusive` refuses to replace a file that is already there, which is what
+ * every upload uses: the manager writes to a temporary name and renames it into
+ * place, so a cancelled or failed copy can never truncate what was there before.
+ */
+export interface UploadOptions {
+  signal: AbortSignal;
+  exclusive: boolean;
+}
+
+export interface DownloadOptions {
+  signal: AbortSignal;
+}
+
 export interface FileProvider {
   /** Separator and path grammar of the target. */
   readonly style: FilePathStyle;
@@ -42,12 +58,18 @@ export interface FileProvider {
   rename(from: string, to: string): Promise<void>;
   remove(path: string, dir: boolean): Promise<void>;
   /** Copies a local file onto the target. */
-  upload(localPath: string, targetPath: string, onBytes: (bytes: number) => void): Promise<void>;
+  upload(
+    localPath: string,
+    targetPath: string,
+    options: UploadOptions,
+    onBytes: (bytes: number) => void,
+  ): Promise<void>;
   uploadNew?(localPath: string, targetPath: string, signal: AbortSignal, onBytes: (bytes: number) => void): Promise<void>;
   /** Copies a target file onto this machine. */
   download(
     sourcePath: string,
     localPath: string,
+    options: DownloadOptions,
     onBytes: (bytes: number) => void,
   ): Promise<void>;
   dispose(): void;
@@ -116,6 +138,68 @@ export function createSftpProvider(sftp: SFTPWrapper): FileProvider {
       });
     });
 
+  /**
+   * Writes one file in chunks, with an abort signal.
+   *
+   * `fastPut` is the shorter path but it owns the whole transfer: nothing can
+   * stop it once it starts, and stopping is now something the sheet offers. The
+   * chunked write also reports progress per chunk; the manager throttles it.
+   */
+  const streamUpload = async (
+    localPath: string,
+    targetPath: string,
+    options: UploadOptions,
+    onBytes: (bytes: number) => void,
+  ): Promise<void> => {
+    const local = await fsp.open(localPath, 'r');
+    try {
+      if (!(await local.stat()).isFile()) throw new Error('the upload source must be a regular file');
+      options.signal.throwIfAborted();
+
+      /** The bytes themselves; the handle is already ours by the time this runs. */
+      const writeAll = async (handle: Buffer): Promise<void> => {
+        const source = local.createReadStream({ autoClose: false, highWaterMark: 32 * 1024 });
+        let bytes = 0;
+        const dest = new Writable({
+          write(chunk: Buffer, _encoding, done) {
+            sftp.write(handle, chunk, 0, chunk.length, bytes, (error) => {
+              if (!error) {
+                bytes += chunk.length;
+                onBytes(bytes);
+              }
+              done(error);
+            });
+          },
+        });
+        await pipeline(source, dest, { signal: options.signal });
+      };
+
+      const handle = await new Promise<Buffer>((resolve, reject) => {
+        sftp.open(targetPath, options.exclusive ? 'wx' : 'w', (error, opened) =>
+          error ? reject(error) : resolve(opened),
+        );
+      });
+      try {
+        await writeAll(handle);
+      } catch (error) {
+        // Only a handle we opened exclusively belongs to this transfer; an open
+        // that was refused because the file exists says nothing about its
+        // contents, and deleting on that path would destroy the very file the
+        // caller refused to replace.
+        if (options.exclusive) {
+          await new Promise<void>((resolve) => sftp.unlink(targetPath, () => resolve()));
+        }
+        throw error;
+      } finally {
+        await new Promise<void>((resolve, reject) => {
+          sftp.close(handle, (error) => (error ? reject(error) : resolve()));
+        });
+      }
+    } finally {
+      await local.close();
+    }
+  };
+
   return {
     style: 'posix',
     root: '/',
@@ -167,67 +251,22 @@ export function createSftpProvider(sftp: SFTPWrapper): FileProvider {
         else sftp.unlink(path, done);
       });
     },
-    upload(localPath, targetPath, onBytes) {
-      return new Promise((resolve, reject) => {
-        sftp.fastPut(
-          localPath,
-          targetPath,
-          {
-            step: (transferred: number) => onBytes(transferred),
-          },
-          (error?: Error | null) => (error ? reject(error) : resolve()),
-        );
-      });
+    upload(localPath, targetPath, options, onBytes) {
+      return streamUpload(localPath, targetPath, options, onBytes);
     },
-    async uploadNew(localPath, targetPath, signal, onBytes) {
-      const local = await fsp.open(localPath, 'r');
-      try {
-        if (!(await local.stat()).isFile()) throw new Error('the upload source must be a regular file');
-        signal.throwIfAborted();
-        const handle = await new Promise<Buffer>((resolve, reject) => {
-          sftp.open(targetPath, 'wx', (error, opened) => error ? reject(error) : resolve(opened));
-        });
-        try {
-          try {
-            const source = local.createReadStream({ autoClose: false, highWaterMark: 32 * 1024 });
-            let bytes = 0;
-            const dest = new Writable({
-              write(chunk: Buffer, _encoding, done) {
-                sftp.write(handle, chunk, 0, chunk.length, bytes, (error) => {
-                  if (!error) {
-                    bytes += chunk.length;
-                    onBytes(bytes);
-                  }
-                  done(error);
-                });
-              },
-            });
-            await pipeline(source, dest, { signal });
-          } finally {
-            await new Promise<void>((resolve, reject) => {
-              sftp.close(handle, (error) => error ? reject(error) : resolve());
-            });
-          }
-        } catch (error) {
-          // Only an upload that received an exclusive handle owns the path.
-          await new Promise<void>((resolve) => sftp.unlink(targetPath, () => resolve()));
-          throw error;
-        }
-      } finally {
-        await local.close();
-      }
+    uploadNew(localPath, targetPath, signal, onBytes) {
+      // Cleanup of a refused or aborted exclusive open lives inside the stream
+      // itself, next to the only code that knows whether the handle existed.
+      return streamUpload(localPath, targetPath, { signal, exclusive: true }, onBytes);
     },
-    download(sourcePath, localPath, onBytes) {
-      return new Promise((resolve, reject) => {
-        sftp.fastGet(
-          sourcePath,
-          localPath,
-          {
-            step: (transferred: number) => onBytes(transferred),
-          },
-          (error?: Error | null) => (error ? reject(error) : resolve()),
-        );
+    async download(sourcePath, localPath, options, onBytes) {
+      let bytes = 0;
+      const source = sftp.createReadStream(sourcePath);
+      source.on('data', (chunk: Buffer) => {
+        bytes += chunk.length;
+        onBytes(bytes);
       });
+      await pipeline(source, createWriteStream(localPath), { signal: options.signal });
     },
     dispose() {
       // The channel belongs to the session's connection: closing the tab or the
@@ -316,23 +355,27 @@ export function createLocalProvider(options: LocalProviderOptions): FileProvider
       if (dir) await fsp.rm(toNative(path), { recursive: true });
       else await fsp.unlink(toNative(path));
     },
-    async upload(localPath, targetPath, onBytes) {
+    async upload(localPath, targetPath, options, onBytes) {
       let bytes = 0;
       const source = createReadStream(localPath);
       source.on('data', (chunk) => {
         bytes += chunk.length;
         onBytes(bytes);
       });
-      await pipeline(source, createWriteStream(toNative(targetPath)));
+      await pipeline(
+        source,
+        createWriteStream(toNative(targetPath), { flags: options.exclusive ? 'wx' : 'w' }),
+        { signal: options.signal },
+      );
     },
-    async download(sourcePath, localPath, onBytes) {
+    async download(sourcePath, localPath, options, onBytes) {
       let bytes = 0;
       const source = createReadStream(toNative(sourcePath));
       source.on('data', (chunk) => {
         bytes += chunk.length;
         onBytes(bytes);
       });
-      await pipeline(source, createWriteStream(localPath));
+      await pipeline(source, createWriteStream(localPath), { signal: options.signal });
     },
     dispose() {
       // Nothing to release: this tree is the process's own file system.

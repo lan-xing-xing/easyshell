@@ -33,6 +33,8 @@ import type {
   SessionSpec,
   SessionSpecSsh,
   Settings,
+  SftpConflictDecision,
+  SftpDownloadResult,
   SftpEvent,
   SftpListing,
   SftpOrigin,
@@ -56,6 +58,7 @@ import {
   pluginHelpLines,
   releaseRequest,
 } from './plugins';
+import { SftpConflictDesk } from './sftp/conflict-desk';
 import { SftpManager } from './sftp/manager';
 import { ChainChannel } from './session/chain-channel';
 import { KnownHostsStore } from './session/known-hosts';
@@ -151,6 +154,9 @@ function broadcastSftp(event: SftpEvent): void {
     mainWindow.webContents.send('sftp:event', event);
   }
 }
+
+/** The overwrite questions a running upload is waiting on. */
+const conflictDesk = new SftpConflictDesk((event) => broadcastSftp(event));
 
 /** Every dialog in this file is parented to the window, so it cannot be missed. */
 async function pickDirectory(
@@ -447,6 +453,15 @@ function registerIpc(): void {
     (_event, sessionId: string, destDir: string, localPaths: string[]) =>
       requireSftp().upload(sessionId, destDir, localPaths),
   );
+  ipcMain.handle('sftp:cancel', (_event, sessionId: string, transferId: string) => {
+    sftpManager?.cancel(sessionId, transferId);
+  });
+  ipcMain.handle(
+    'sftp:conflict',
+    (_event, requestId: string, decision: SftpConflictDecision) => {
+      conflictDesk.resolve(requestId, decision);
+    },
+  );
   ipcMain.handle('sftp:stage', (_event, sessionId: string, paths: string[]): Promise<string[]> =>
     requireSftp().stage(sessionId, paths),
   );
@@ -472,7 +487,7 @@ function registerIpc(): void {
 
   ipcMain.handle(
     'sftp:download',
-    async (_event, sessionId: string, paths: string[]): Promise<string | null> => {
+    async (_event, sessionId: string, paths: string[]): Promise<SftpDownloadResult> => {
       const settings = settingsStore.get();
       const locale = resolveLocale(settings.locale, app.getLocale());
       const target = await pickDirectory(
@@ -480,9 +495,9 @@ function registerIpc(): void {
         translate(locale, 'sftp.download'),
         app.getPath('downloads'),
       );
-      if (!target) return null;
-      await requireSftp().download(sessionId, paths, target);
-      return target;
+      if (!target) return { dir: null, copied: 0, skipped: 0, renamed: 0, canceled: false };
+      const report = await requireSftp().download(sessionId, paths, target);
+      return { ...report, dir: target };
     },
   );
 
@@ -704,6 +719,7 @@ async function startApp(): Promise<void> {
     tempDir: app.getPath('temp'),
     emit: broadcastSftp,
     chain: chainChannel,
+    askConflict: (request) => conflictDesk.ask(request),
   });
 
   agentBridge = new AgentBridge({
@@ -833,6 +849,7 @@ async function startApp(): Promise<void> {
     agentManager?.shutdown();
     chainChannel?.dispose();
     sftpManager?.dispose();
+    conflictDesk.dispose();
     void controlServer?.stop();
     void agentBridge?.stop();
   });

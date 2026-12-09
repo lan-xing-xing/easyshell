@@ -2,12 +2,15 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { LoadingSkeleton, LoadingStatus, Spinner } from './Loading';
 import type { DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react';
 import type {
+  SftpConflictDecision,
+  SftpConflictRequest,
   SftpEntry,
   SftpListing,
   SftpOrigin,
   SftpTransfer,
   SessionInfo,
 } from '@shared/types';
+import { SftpConflictDialog } from './SftpConflictDialog';
 import { getBridge } from '../bridge';
 import { useT } from '../i18n';
 import type { TFn } from '../i18n';
@@ -108,6 +111,8 @@ function formatSize(bytes: number): string {
 }
 
 function transferLabel(transfer: SftpTransfer, t: TFn): string {
+  if (transfer.state === 'canceled') return t('sftp.canceled');
+  if (transfer.state === 'failed') return t('sftp.failedShort');
   if (transfer.total && transfer.total > 0) {
     const percent = Math.min(100, Math.round((transfer.bytes / transfer.total) * 100));
     return `${percent}%`;
@@ -145,10 +150,39 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
   const [draft, setDraft] = useState('');
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [transfers, setTransfers] = useState<SftpTransfer[]>([]);
+  /** The overwrite question a running upload is waiting on. */
+  const [conflict, setConflict] = useState<SftpConflictRequest | null>(null);
+  const conflictRef = useRef<SftpConflictRequest | null>(null);
+  conflictRef.current = conflict;
+
+  /**
+   * Answers the overwrite question.
+   *
+   * Every exit goes through here — the buttons, Escape, a click on the scrim —
+   * because an unanswered question leaves the upload waiting on the main side
+   * until it gives up as "cancel".
+   */
+  const answerConflict = useCallback((decision: SftpConflictDecision) => {
+    const request = conflictRef.current;
+    setConflict(null);
+    if (!request) return;
+    void getBridge()
+      .sftpResolveConflict(request.requestId, decision)
+      .catch(() => undefined);
+  }, []);
   const [dropActive, setDropActive] = useState(false);
   const [staging, setStaging] = useState(false);
   const [operations, setOperations] = useState(0);
-  const working = loading || operations > 0 || staging;
+  /**
+   * Two different kinds of "not now", which the footer used to confuse.
+   *
+   * `busy` is the listing being read: the path bar and refresh belong to that
+   * read, so they wait for it. `active` is an action the user started — a copy is
+   * moving bytes — and it must not lock the panel: going to another folder or
+   * refreshing is fine while a file uploads, only starting a second batch is not.
+   */
+  const busy = loading;
+  const active = operations > 0 || staging;
 
   const requestSeq = useRef(0);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -257,6 +291,11 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
         );
         return;
       }
+      if (event.type === 'sftp-conflict') {
+        if (event.conflict.sessionId !== sessionRef.current) return;
+        setConflict(event.conflict);
+        return;
+      }
       const transfer = event.transfer;
       if (transfer.sessionId !== sessionRef.current) return;
       setTransfers((previous) => {
@@ -267,13 +306,13 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
             : previous.map((item) => (item.id === transfer.id ? transfer : item));
         return next.slice(-TRANSFER_SLOTS);
       });
-      if (!transfer.done) return;
-      if (transfer.error) {
+      if (transfer.state === 'running') return;
+      if (transfer.state === 'failed') {
         toastRef.current(
-          tRef.current('sftp.failed', { name: transfer.name, message: transfer.error }),
+          tRef.current('sftp.failed', { name: transfer.name, message: transfer.error ?? '' }),
           'error',
         );
-      } else if (transfer.direction === 'upload') {
+      } else if (transfer.state === 'done' && transfer.direction === 'upload') {
         // The destination may be the folder on screen, or any folder inside it.
         const current = pathRef.current;
         if (current && transfer.target.startsWith(current)) reloadRef.current();
@@ -287,17 +326,20 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
   // Escape belongs to the sheet's own layers while one of them is open; the app
   // would otherwise close the whole panel on the first Escape.
   useEffect(() => {
-    if (!menu && !editor) return undefined;
+    if (!menu && !editor && !conflict) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
       event.stopPropagation();
+      // An open question is answered first: closing the sheet with an upload
+      // waiting on it would leave the batch hanging until it times out.
+      if (conflictRef.current) answerConflict('cancel');
       setMenu(null);
       setEditor(null);
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [menu, editor]);
+  }, [menu, editor, conflict, answerConflict]);
 
   const entries = listing?.entries ?? [];
   const selected = useMemo(() => new Set(selection), [selection]);
@@ -366,9 +408,11 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
       if (!id || paths.length === 0) return;
       setOperations((count) => count + 1);
       try {
-        const destination = await getBridge().sftpDownload(id, paths);
-        if (destination) {
-          toastRef.current(tRef.current('sftp.downloaded', { path: destination }), 'success');
+        const result = await getBridge().sftpDownload(id, paths);
+        // A dismissed folder dialog and a cancelled transfer both write nothing;
+        // neither is a success to announce.
+        if (result.dir && !result.canceled && result.copied > 0) {
+          toastRef.current(tRef.current('sftp.downloaded', { path: result.dir }), 'success');
         }
       } catch (failure) {
         toastRef.current(
@@ -394,14 +438,45 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
     [download, navigate],
   );
 
+  /** Stops one row; the rest of that batch does not start. */
+  const cancelTransfer = useCallback((transfer: SftpTransfer) => {
+    const id = sessionRef.current;
+    if (!id) return;
+    void getBridge()
+      .sftpCancelTransfer(id, transfer.id)
+      .catch(() => undefined);
+  }, []);
+
   const upload = useCallback(async (paths: string[], destination: string | null) => {
     const id = sessionRef.current;
     if (!id || !destination || paths.length === 0) return;
     setOperations((count) => count + 1);
     try {
-      await getBridge().sftpUpload(id, destination, paths);
-      toastRef.current(tRef.current('sftp.uploaded', { path: destination }), 'success');
-      reloadRef.current();
+      const report = await getBridge().sftpUpload(id, destination, paths);
+
+      // Nothing was written: the question was answered with "cancel", so there
+      // is no success to announce and no listing that changed.
+      if (report.canceled && report.copied === 0 && report.skipped === 0) return;
+      if (report.copied > 0 || report.skipped > 0) reloadRef.current();
+
+      const counts = [
+        report.copied > 0 ? tRef.current('sftp.copy.copied', { count: report.copied }) : '',
+        report.renamed > 0 ? tRef.current('sftp.copy.renamed', { count: report.renamed }) : '',
+        report.skipped > 0 ? tRef.current('sftp.copy.skipped', { count: report.skipped }) : '',
+      ].filter(Boolean);
+
+      if (report.canceled) {
+        // Stopped halfway: report what did arrive rather than claim the batch.
+        if (counts.length > 0) toastRef.current(counts.join(' · '), 'warn');
+        return;
+      }
+
+      toastRef.current(
+        report.skipped === 0 && report.renamed === 0
+          ? tRef.current('sftp.uploaded', { path: destination })
+          : counts.join(' · '),
+        'success',
+      );
     } catch (failure) {
       toastRef.current(
         tRef.current('error.unknown', { message: errorMessage(failure) }),
@@ -740,7 +815,7 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
         className="sftp-list"
         role="listbox"
         aria-label={t('sidePanel.sftp')}
-        aria-busy={working || (!listing && !error) ? 'true' : undefined}
+        aria-busy={busy || (!listing && !error) ? 'true' : undefined}
         tabIndex={0}
         data-drop={dropActive ? 'true' : undefined}
         onKeyDown={onListKeyDown}
@@ -860,7 +935,7 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
       {transfers.length > 0 || staging ? (
         <div className="sftp-transfers">
           {staging ? (
-            <div className="sftp-transfer" data-done="false">
+            <div className="sftp-transfer" data-state="running">
               <Spinner />
               <span className="sftp-transfer-name">{t('sftp.staging')}</span>
               <span className="sftp-transfer-bar" aria-hidden="true">
@@ -869,17 +944,25 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
             </div>
           ) : null}
           {transfers.map((transfer) => {
+            const running = transfer.state === 'running';
+            // A canceled copy has no known total, and a full bar would claim it
+            // finished; only a real completion fills one with no size to go by.
             const percent =
               transfer.total && transfer.total > 0
                 ? Math.min(100, (transfer.bytes / transfer.total) * 100)
-                : 100;
+                : transfer.state === 'done'
+                  ? 100
+                  : 0;
             return (
               <div
                 key={transfer.id}
                 className="sftp-transfer"
-                data-done={transfer.done ? 'true' : 'false'}
-                data-error={transfer.error ? 'true' : undefined}
-                title={`${transfer.name} → ${transfer.target}`}
+                data-state={transfer.state}
+                title={
+                  transfer.finalName
+                    ? `${transfer.name} → ${transfer.finalName}（${transfer.target}）`
+                    : `${transfer.name} → ${transfer.target}`
+                }
               >
                 <span className="sftp-transfer-icon" aria-hidden="true">
                   {transfer.direction === 'upload' ? (
@@ -888,11 +971,26 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
                     <IconDownload size={12} />
                   )}
                 </span>
-                <span className="sftp-transfer-name">{transfer.name}</span>
+                <span className="sftp-transfer-name">{transfer.finalName ?? transfer.name}</span>
                 <span className="sftp-transfer-value tnum">{transferLabel(transfer, t)}</span>
                 <span className="sftp-transfer-bar" aria-hidden="true">
-                  <span className="sftp-transfer-fill" data-indeterminate={!transfer.done && !transfer.total ? 'true' : undefined} style={{ transform: `scaleX(${percent / 100})` }} />
+                  <span
+                    className="sftp-transfer-fill"
+                    data-indeterminate={running && !transfer.total ? 'true' : undefined}
+                    style={{ transform: `scaleX(${percent / 100})` }}
+                  />
                 </span>
+                {running ? (
+                  <button
+                    type="button"
+                    className="sftp-transfer-cancel"
+                    aria-label={t('sftp.cancelTransfer', { name: transfer.name })}
+                    data-tip={t('sftp.cancelTransfer', { name: transfer.name })}
+                    onClick={() => cancelTransfer(transfer)}
+                  >
+                    <IconClose size={11} />
+                  </button>
+                ) : null}
               </div>
             );
           })}
@@ -905,18 +1003,18 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
           className="icon-button panel-action"
           aria-label={t('sftp.refresh')}
           data-tip={t('sftp.refresh')}
-          disabled={working}
-          aria-busy={working}
+          disabled={busy}
+          aria-busy={busy}
           onClick={() => reloadRef.current()}
         >
-          {working ? <Spinner /> : <IconRefresh size={16} />}
+          {busy ? <Spinner /> : <IconRefresh size={16} />}
         </button>
         <button
           type="button"
           className="icon-button panel-action"
           aria-label={t('sftp.newFolder')}
           data-tip={t('sftp.newFolder')}
-          disabled={!listing || working}
+          disabled={!listing || busy}
           onClick={() => {
             setDraft('');
             setEditor({ kind: 'folder' });
@@ -929,7 +1027,7 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
           className="icon-button panel-action"
           aria-label={t('sftp.upload')}
           data-tip={t('sftp.uploadHint')}
-          disabled={!listing || working}
+          disabled={!listing || busy || active}
           aria-busy={staging}
           onClick={() => void pickAndUpload()}
         >
@@ -940,17 +1038,21 @@ export function SftpPanel({ session, onToast, onNewTerminal, onCopy }: SftpPanel
           className="icon-button panel-action"
           aria-label={t('sftp.download')}
           data-tip={t('sftp.download')}
-          disabled={selection.length === 0 || working}
+          disabled={selection.length === 0 || busy || active}
           onClick={() => void download(selection)}
         >
           <IconDownload size={16} />
         </button>
         <span className="sftp-foot-status">
-          {working ? <LoadingStatus label={t(loading && listing ? 'common.refreshing' : 'common.loading')} /> : selection.length > 0
-            ? t('sftp.selected', { count: selection.length })
+          {busy ? <LoadingStatus label={t(loading && listing ? 'common.refreshing' : 'common.loading')} /> : active
+            ? t('sftp.transferring')
+            : selection.length > 0
+              ? t('sftp.selected', { count: selection.length })
             : t('sftp.count', { count: entries.length })}
         </span>
       </footer>
+
+      <SftpConflictDialog conflict={conflict} onResolve={answerConflict} />
 
       <Popover
         open={menu !== null}
